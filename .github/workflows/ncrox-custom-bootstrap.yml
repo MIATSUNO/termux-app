@@ -76,7 +76,7 @@ jobs:
         working-directory: ${{ runner.temp }}/termux-packages
         run: |
           set -euo pipefail
-          ./scripts/run-docker.sh ./scripts/build-bootstraps.sh --architectures aarch64 --packages-post-additional git
+          ./scripts/run-docker.sh ./scripts/build-bootstraps.sh --architectures aarch64 --packages-post-additional git > >(tee "$RUNNER_TEMP/build.log") 2>&1 || { sleep 2; tail -n 20 "$RUNNER_TEMP/build.log" | while IFS= read -r line; do echo "::error::$line"; done; exit 1; }
           test -s bootstrap-aarch64.zip
 
       - name: Remove incompatible official apt sources and validate payload
