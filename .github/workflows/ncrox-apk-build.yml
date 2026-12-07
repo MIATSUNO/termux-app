@@ -1,0 +1,250 @@
+name: Ncrox Termux fork APK build
+
+on:
+  push:
+    branches:
+      - satanachia-ncrox-integration
+    paths:
+      - .github/workflows/ncrox-apk-build.yml
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ncrox-termuxfork-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-arm64-apk:
+    if: github.ref == 'refs/heads/satanachia-ncrox-integration'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BOOTSTRAP_RUN_ID: "47889049718"
+      APP_ID: org.ncrox.termuxfork
+      PACKAGE_COMMIT: fb44d31f3445d7efd2cee6dada47aa19401c1329
+      BOOTSTRAP_ARTIFACT: ncrox-termuxfork-bootstrap-aarch64
+    steps:
+      - name: Checkout integration branch only
+        uses: actions/checkout@v4
+        with:
+          ref: satanachia-ncrox-integration
+          persist-credentials: false
+
+      - name: Wait for the pinned bootstrap run (maximum 80 minutes)
+        id: bootstrap
+        shell: bash
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + 4800))
+          endpoint="repos/${GITHUB_REPOSITORY}/actions/runs/${BOOTSTRAP_RUN_ID}"
+          while :; do
+            run_json="$(gh api "$endpoint")"
+            branch="$(jq -r '.head_branch' <<<"$run_json")"
+            workflow_path="$(jq -r '.path' <<<"$run_json")"
+            status="$(jq -r '.status' <<<"$run_json")"
+            conclusion="$(jq -r '.conclusion // empty' <<<"$run_json")"
+            if [[ "$branch" != satanachia-ncrox-integration || "$workflow_path" != .github/workflows/ncrox-custom-bootstrap.yml ]]; then
+              echo "Bootstrap run identity mismatch; refusing artifact download."
+              exit 1
+            fi
+            if [[ "$status" == completed ]]; then
+              if [[ "$conclusion" != success ]]; then
+                echo "Bootstrap run $BOOTSTRAP_RUN_ID completed with conclusion: ${conclusion:-none}; aborting."
+                exit 1
+              fi
+              break
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "Bootstrap run $BOOTSTRAP_RUN_ID did not complete successfully within 80 minutes; aborting."
+              exit 1
+            fi
+            echo "Bootstrap run $BOOTSTRAP_RUN_ID status=$status; waiting."
+            sleep 30
+          done
+          echo "Bootstrap run $BOOTSTRAP_RUN_ID succeeded on $branch."
+          echo "run_id=$BOOTSTRAP_RUN_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Download bootstrap artifact only after successful run
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifact_id="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${BOOTSTRAP_RUN_ID}/artifacts" \
+            --jq ".artifacts[] | select(.name == \\\"${BOOTSTRAP_ARTIFACT}\\\" and .expired == false) | .id")"
+          if [[ -z "$artifact_id" || "$artifact_id" == *$'\n'* ]]; then
+            echo "Expected one unexpired bootstrap artifact; found none or multiple."
+            exit 1
+          fi
+          gh run download "$BOOTSTRAP_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "$BOOTSTRAP_ARTIFACT" --dir "$RUNNER_TEMP/bootstrap-artifact"
+          test -d "$RUNNER_TEMP/bootstrap-artifact"
+          echo "Downloaded bootstrap artifact ID $artifact_id."
+
+      - name: Verify bootstrap checksum, app prefix, Git and empty APT sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/bootstrap-artifact"
+          find_one() {
+            local name="$1"
+            mapfile -t hits < <(find "$src" -type f -name "$name" -print)
+            [[ "${#hits[@]}" -eq 1 ]] || { echo "Expected exactly one $name in bootstrap artifact; found ${#hits[@]}"; exit 1; }
+            printf '%s' "${hits[0]}"
+          }
+          zip_src="$(find_one bootstrap-aarch64.zip)"
+          sums_src="$(find_one SHA256SUMS.txt)"
+          attest_src="$(find_one ncrox-bootstrap-prefix-verified.txt)"
+          mkdir -p "$RUNNER_TEMP/verified-bootstrap"
+          cp "$zip_src" "$RUNNER_TEMP/verified-bootstrap/bootstrap-aarch64.zip"
+          cp "$sums_src" "$RUNNER_TEMP/verified-bootstrap/SHA256SUMS.txt"
+          cp "$attest_src" "$RUNNER_TEMP/verified-bootstrap/ncrox-bootstrap-prefix-verified.txt"
+          cd "$RUNNER_TEMP/verified-bootstrap"
+          grep -Eq '^[[:xdigit:]]{64}[[:space:]]+\*?bootstrap-aarch64\.zip$' SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          unzip -tq bootstrap-aarch64.zip
+          python3 - <<'PY'
+          import zipfile
+          z = zipfile.ZipFile("bootstrap-aarch64.zip")
+          names = set(z.namelist())
+          required = {"bin/git", "bin/bash", "etc/apt/sources.list"}
+          missing = required - names
+          if missing:
+              raise SystemExit(f"Bootstrap missing required entries: {sorted(missing)}")
+          if z.read("etc/apt/sources.list") != b"":
+              raise SystemExit("Bootstrap APT sources are not empty; refusing to build")
+          if any(n.startswith("etc/apt/sources.list.d/") for n in names):
+              raise SystemExit("Bootstrap contains an unapproved APT source fragment")
+          PY
+          for expected in \
+            "app_id=${APP_ID}" \
+            "architecture=aarch64" \
+            "bootstrap_variant=apt-android-7" \
+            "packages_commit=${PACKAGE_COMMIT}" \
+            "apt_sources=empty"; do
+            count="$(grep -Fxc "$expected" ncrox-bootstrap-prefix-verified.txt || true)"
+            [[ "$count" -eq 1 ]] || { echo "Bootstrap attestation mismatch or duplicate: $expected"; exit 1; }
+          done
+          expected_sha="$(awk '$2 ~ /bootstrap-aarch64\.zip$/ {print $1}' SHA256SUMS.txt)"
+          [[ "$(grep -Fxc "bootstrap_sha256=$expected_sha" ncrox-bootstrap-prefix-verified.txt || true)" -eq 1 ]] || {
+            echo "Bootstrap attestation SHA-256 does not match its checksum file."; exit 1;
+          }
+          mkdir -p "$RUNNER_TEMP/git-check"
+          unzip -p bootstrap-aarch64.zip bin/git > "$RUNNER_TEMP/git-check/git"
+          readelf -h "$RUNNER_TEMP/git-check/git" | grep -Fq 'AArch64'
+          echo "Verified bootstrap SHA-256: $expected_sha"
+          echo "Verified package-builder source commit: $PACKAGE_COMMIT"
+          echo "Verified app/prefix identity: $APP_ID; ARM64; Git present; apt sources empty."
+          echo "bootstrap_sha256=$expected_sha" >> "$GITHUB_OUTPUT"
+          echo "bootstrap_archive=$RUNNER_TEMP/verified-bootstrap/bootstrap-aarch64.zip" >> "$GITHUB_OUTPUT"
+          echo "bootstrap_attestation=$RUNNER_TEMP/verified-bootstrap/ncrox-bootstrap-prefix-verified.txt" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Java and Android SDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install pinned Android SDK and NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK components required by this branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager --install \
+            'platform-tools' \
+            'platforms;android-36' \
+            'build-tools;36.0.0' \
+            'ndk;29.0.14206865'
+
+      - name: Stage verified bootstrap in the app module
+        shell: bash
+        run: |
+          set -euo pipefail
+          install -D -m 0644 "$RUNNER_TEMP/verified-bootstrap/bootstrap-aarch64.zip" \
+            app/src/main/cpp/bootstrap-aarch64.zip
+          install -D -m 0644 "$RUNNER_TEMP/verified-bootstrap/ncrox-bootstrap-prefix-verified.txt" \
+            app/src/main/cpp/ncrox-bootstrap-prefix-verified.txt
+          sha256sum app/src/main/cpp/bootstrap-aarch64.zip
+
+      - name: Build ARM64 debug APK (no release or distribution)
+        shell: bash
+        env:
+          TERMUX_PACKAGE_VARIANT: apt-android-7
+          TERMUX_SPLIT_APKS_FOR_DEBUG_BUILDS: '1'
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --stacktrace :app:assembleDebug
+
+      - name: Verify APK identity, original icon resource and signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          build_tools="$ANDROID_HOME/build-tools/36.0.0"
+          aapt="$build_tools/aapt"
+          apksigner="$build_tools/apksigner"
+          test -x "$aapt" && test -x "$apksigner"
+          mapfile -t apks < <(find app/build/outputs/apk/debug -type f -name '*.apk' -print)
+          selected=''
+          for apk in "${apks[@]}"; do
+            badging="$("$aapt" dump badging "$apk")"
+            if grep -Fq "package: name='${APP_ID}'" <<<"$badging" && \
+               grep -Fq "native-code: 'arm64-v8a'" <<<"$badging" && \
+               [[ "$(basename "$apk")" == *arm64-v8a.apk ]]; then
+              [[ -z "$selected" ]] || { echo "More than one ARM64 APK candidate; refusing ambiguous output."; exit 1; }
+              selected="$apk"
+            fi
+          done
+          [[ -n "$selected" ]] || { echo "No signed ARM64 APK with expected app ID found."; exit 1; }
+          "$aapt" dump badging "$selected" > "$RUNNER_TEMP/apk-badging.txt"
+          grep -Fq "package: name='${APP_ID}'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -Fq "native-code: 'arm64-v8a'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -Fq "Satanachia Ncrox" "$RUNNER_TEMP/apk-badging.txt"
+          python3 - <<'PY'
+          import base64, hashlib, pathlib
+          encoded = pathlib.Path("app/ncrox_original_icon.png.base64").read_text()
+          icon = base64.decodebytes(encoded.encode())
+          if not icon.startswith(b"\x89PNG\r\n\x1a\n"):
+              raise SystemExit("Original icon source is not a PNG")
+          generated = pathlib.Path("app/src/main/res/drawable/ncrox_original_icon.png").read_bytes()
+          if generated != icon:
+              raise SystemExit("Decoded original icon does not match the generated app resource")
+          print("Original Ncrox icon source SHA-256:", hashlib.sha256(icon).hexdigest())
+          PY
+          "$aapt" dump resources "$selected" > "$RUNNER_TEMP/apk-resources.txt"
+          grep -Fq 'drawable/ncrox_original_icon' "$RUNNER_TEMP/apk-resources.txt"
+          mkdir -p ci-artifact
+          cp "$selected" ci-artifact/Satanachia-Ncrox-arm64-debug.apk
+          "$apksigner" verify --verbose --print-certs ci-artifact/Satanachia-Ncrox-arm64-debug.apk \
+            > ci-artifact/signature-verification.txt 2>&1
+          grep -Fq 'Signer #1 certificate SHA-256 digest:' ci-artifact/signature-verification.txt
+          grep -Fq 'Verified using v2 scheme' ci-artifact/signature-verification.txt
+          sha256sum ci-artifact/Satanachia-Ncrox-arm64-debug.apk > ci-artifact/SHA256SUMS.txt
+          cp "$RUNNER_TEMP/apk-badging.txt" ci-artifact/apk-badging.txt
+          cat > ci-artifact/BUILD-REPORT.txt <<EOF
+          Result: ARM64 debug APK built and locally verified; workflow artifact only.
+          Repository branch: satanachia-ncrox-integration
+          Bootstrap workflow run: ${BOOTSTRAP_RUN_ID}
+          Bootstrap package-builder commit: ${PACKAGE_COMMIT}
+          App ID: ${APP_ID}
+          Bootstrap archive SHA-256: $(cat "$RUNNER_TEMP/verified-bootstrap/SHA256SUMS.txt" | awk '{print $1}')
+          Bootstrap validation: attested ARM64, Git present, custom app prefix identity checked, APT sources empty.
+          APK validation: package ID, ARM64 ABI, visible app label, original Ncrox icon resource, apksigner v2 signature.
+          Signing: repository debug/test key; not a production signing identity.
+          Distribution: none; no release, publication, or installation was performed.
+          APT: not ready; this bootstrap intentionally has no configured package sources.
+          Device testing: not performed.
+          EOF
+          echo "Verified APK SHA-256: $(cut -d' ' -f1 ci-artifact/SHA256SUMS.txt)"
+          grep -F 'Signer #1 certificate SHA-256 digest:' ci-artifact/signature-verification.txt
+
+      - name: Upload CI artifact only
+        uses: actions/upload-artifact@v4
+        with:
+          name: ncrox-termuxfork-apk-ci-${{ github.run_id }}
+          path: ci-artifact/
+          if-no-files-found: error
+          retention-days: 7
