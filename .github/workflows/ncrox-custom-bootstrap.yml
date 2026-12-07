@@ -126,6 +126,54 @@ jobs:
           print("Disabled optional libxml2 Python bindings: cross-compiled target Python cannot run host AM_PATH_PYTHON probe")
           PY
 
+      - name: Pin and verify xcb-proto host Python 3.12 in staging
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/termux-packages/packages/xcb-proto/build.sh" <<'PY'
+          from pathlib import Path
+          import sys
+          p = Path(sys.argv[1])
+          text = p.read_text()
+          guards = [
+              'TERMUX_PKG_VERSION="1.17.0"',
+              'TERMUX_PKG_SHA256=2c1bacd2110f4799f74de6ebb714b94cf6f80fb112316b1219480fd22562148c',
+              'PYTHON=python${TERMUX_PYTHON_VERSION}',
+              'am_cv_python_pythondir=$TERMUX_PYTHON_HOME/site-packages',
+          ]
+          if any(text.count(line) != 1 for line in guards):
+              raise SystemExit("Pinned xcb-proto recipe drifted; refusing host Python override")
+          text = text.replace(guards[2], 'PYTHON=/usr/bin/python3.12', 1)
+          hook = r'''
+          termux_step_pre_configure() {
+            if [[ "${TERMUX_PKG_NAME:-}" != "xcb-proto" ]]; then
+              return
+            fi
+            local host_python="/usr/bin/python3.12"
+            local host_version
+            if [[ "${TERMUX_PKG_EXTRA_CONFIGURE_ARGS:-}" != *"PYTHON=${host_python}"* ]]; then
+              termux_error_exit "xcb-proto configure does not pin the expected absolute host Python"
+            fi
+            if [[ ! -x "${host_python}" ]]; then
+              termux_error_exit "Required host Python is missing: ${host_python}"
+            fi
+            host_version="$("${host_python}" -c 'import sys; print(".".join(map(str, sys.version_info[:2])))')"
+            if [[ "${host_version}" != "3.12" ]]; then
+              termux_error_exit "Expected host Python 3.12, got ${host_version} from ${host_python}"
+            fi
+            echo "xcb-proto configure host Python: ${host_python} (version ${host_version})"
+          }
+          '''
+          if 'termux_step_pre_configure() {' in text:
+              raise SystemExit("xcb-proto recipe already defines a pre-configure hook; refusing overwrite")
+          text = text.rstrip() + "\n\n" + hook
+          p.write_text(text)
+          updated = p.read_text()
+          if updated.count('PYTHON=/usr/bin/python3.12') != 1 or updated.count('termux_step_pre_configure() {') != 1:
+              raise SystemExit("Staged xcb-proto Python override did not persist exactly once")
+          print("Staged xcb-proto host Python: /usr/bin/python3.12; fail-closed check runs immediately before configure")
+          PY
+
       - name: Build the custom-prefix ARM64 bootstrap with Git
         shell: bash
         working-directory: ${{ runner.temp }}/termux-packages
@@ -146,53 +194,7 @@ jobs:
           if [ "$build_status" -ne 0 ]; then
             marker="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
             printf '::stop-commands::%s\n' "$marker"
-            python3 - "$log" "$RUNNER_TEMP/bootstrap-build-tail.txt" <<'PY'
-          from collections import deque
-          from pathlib import Path
-          import re, sys
-          source, target = map(Path, sys.argv[1:])
-          text = source.read_text(errors='replace').replace('\r\n', '\n').replace('\r', '\n')
-          lines = text.splitlines()
-          tail = deque(maxlen=20)
-          signals = deque(maxlen=12)
-          in_private_key = False
-          signal_rx = re.compile(r'(?i)(error|failed|fatal|cannot|no space|permission denied|not found|killed|exit code|segmentation|exception|unsupported|unable|timed out|checking whether .*version.*\.\.\.\s*no\b)')
-          token_patterns = [
-              (re.compile(r'(?i)\b(gh[opurs]_[A-Za-z0-9_]{15,}|github_pat_[A-Za-z0-9_]{15,})\b'), '[REDACTED_TOKEN]'),
-              (re.compile(r'(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]+'), r'\1[REDACTED]'),
-              (re.compile(r'(?i)(\b[\w.-]*(?:TOKEN|PASSWORD|PASSWD|SECRET|PRIVATE[_-]?KEY|API[_-]?KEY)[\w.-]*\s*[=:]\s*)[^\s,;]+'), r'\1[REDACTED]'),
-              (re.compile(r'(?i)(https?://)[^/\s:@]+:[^/\s@]+@'), r'\1[REDACTED]@'),
-              (re.compile(r'\bAKIA[0-9A-Z]{16}\b'), '[REDACTED_AWS_KEY]'),
-          ]
-          def sanitize(line):
-              line = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', line)
-              line = re.sub(r'[\x00-\x08\x0b-\x1f\x7f]', ' ', line)
-              for pattern, replacement in token_patterns:
-                  line = pattern.sub(replacement, line)
-              return line[:500]
-          for raw_line in lines:
-              line = raw_line
-              if in_private_key:
-                  if '-----END ' in line and 'PRIVATE KEY-----' in line:
-                      in_private_key = False
-                  continue
-              if '-----BEGIN ' in line and 'PRIVATE KEY-----' in line:
-                  tail.append('[REDACTED PRIVATE KEY BLOCK]')
-                  in_private_key = True
-                  continue
-              line = sanitize(line).replace('`', '\u02cb')
-              if not line.strip():
-                  continue
-              tail.append(line)
-              if signal_rx.search(line):
-                  signals.append(line)
-          selected = []
-          for line in list(signals) + list(tail):
-              if line not in selected:
-                  selected.append(line)
-          report = [f'[diagnostic] captured {len(text.encode())} bytes across {len(lines)} lines; showing redacted failure clues and tail.'] + selected[-32:]
-          target.write_text('\n'.join(report) + '\n')
-          PY
+            python3 "$GITHUB_WORKSPACE/.github/scripts/sanitize-bootstrap-diagnostic.py" "$log" "$RUNNER_TEMP/bootstrap-build-tail.txt"
             {
               printf '# Bootstrap build failed\n\nExit code: `%s`\n\n```text\n' "$build_status"
               cat "$RUNNER_TEMP/bootstrap-build-tail.txt"
