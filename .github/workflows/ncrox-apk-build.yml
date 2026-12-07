@@ -5,110 +5,78 @@ on:
     workflows: ['Ncrox Termux fork bootstrap']
     types: [completed]
     branches: [satanachia-ncrox-integration]
-
 permissions:
   actions: read
   contents: read
-
-concurrency:
-  group: ncrox-apk-after-bootstrap-${{ github.event.workflow_run.id }}
-  cancel-in-progress: false
-
 jobs:
   build-arm64-debug:
-    if: >-
-      github.event.workflow_run.status == 'completed' &&
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_branch == 'satanachia-ncrox-integration' &&
-      github.event.workflow_run.head_repository.full_name == 'MIATSUNO/termux-app'
+    if: github.event.workflow_run.status == 'completed' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'satanachia-ncrox-integration' && github.event.workflow_run.head_repository.full_name == 'MIATSUNO/termux-app'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - name: Checkout exact successful source revision
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
-      - name: Download only matching bootstrap run artifact
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: ncrox-termuxfork-bootstrap-aarch64
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
-          path: ${{ runner.temp }}/ncrox-bootstrap-artifact
-      - name: Validate and stage bootstrap fail-closed
+          path: ${{ runner.temp }}/bootstrap
+      - name: Verify bootstrap zip, identity, Git, and original app assets
         shell: bash
         env:
-          ARTIFACT_DIR: ${{ runner.temp }}/ncrox-bootstrap-artifact
+          ARTIFACT_DIR: ${{ runner.temp }}/bootstrap
         run: |
           set -euo pipefail
           python3 - <<'PY'
           import base64, hashlib, json, os, zipfile
           from pathlib import Path, PurePosixPath
-          d = Path(os.environ['ARTIFACT_DIR'])
-          required = {'bootstrap-aarch64.zip', 'SHA256SUMS.txt', 'ncrox-bootstrap-prefix-verified.txt', 'build-config.json', 'BUILD-NOTES.txt'}
-          files = {p.name for p in d.iterdir() if p.is_file()}
-          if not required <= files or any(p.is_symlink() for p in d.iterdir()):
-              raise SystemExit('Bootstrap artifact incomplete or contains links')
-          zpath = d / 'bootstrap-aarch64.zip'
-          digest = hashlib.sha256(zpath.read_bytes()).hexdigest()
-          sums = (d / 'SHA256SUMS.txt').read_text().splitlines()
-          if len(sums) != 1 or sums[0].split() != [digest, 'bootstrap-aarch64.zip']:
-              raise SystemExit('Bootstrap SHA256 mismatch')
-          props = {}
-          for line in (d / 'ncrox-bootstrap-prefix-verified.txt').read_text().splitlines():
+          d=Path(os.environ['ARTIFACT_DIR']); required={'bootstrap-aarch64.zip','SHA256SUMS.txt','ncrox-bootstrap-prefix-verified.txt','build-config.json','BUILD-NOTES.txt'}
+          if not required <= {p.name for p in d.iterdir() if p.is_file()} or any(p.is_symlink() for p in d.iterdir()): raise SystemExit('Bad artifact file set')
+          zpath=d/'bootstrap-aarch64.zip'; digest=hashlib.sha256(zpath.read_bytes()).hexdigest(); sums=(d/'SHA256SUMS.txt').read_text().splitlines()
+          if len(sums)!=1 or sums[0].split()!=[digest,'bootstrap-aarch64.zip']: raise SystemExit('SHA256 mismatch')
+          props={}
+          for line in (d/'ncrox-bootstrap-prefix-verified.txt').read_text().splitlines():
               if not line or line.startswith('#'): continue
-              if '=' not in line: raise SystemExit('Malformed attestation')
-              k, v = line.split('=', 1)
+              if '=' not in line: raise SystemExit('Bad attestation')
+              k,v=line.split('=',1)
               if k in props: raise SystemExit('Duplicate attestation field')
-              props[k] = v
-          expected = {'app_id':'org.ncrox.termuxfork','architecture':'aarch64','bootstrap_variant':'apt-android-7','packages_commit':'fb44d31f3445d7efd2cee6dada47aa19401c1329','apt_sources':'empty','bootstrap_sha256':digest}
-          if props != expected: raise SystemExit('Bootstrap identity or digest mismatch')
-          cfg = json.loads((d / 'build-config.json').read_text())
-          if cfg.get('app_id') != 'org.ncrox.termuxfork' or cfg.get('architecture') != 'aarch64' or cfg.get('termux_packages_source', {}).get('commit') != expected['packages_commit']:
-              raise SystemExit('Bootstrap config identity mismatch')
+              props[k]=v
+          expected={'app_id':'org.ncrox.termuxfork','architecture':'aarch64','bootstrap_variant':'apt-android-7','packages_commit':'fb44d31f3445d7efd2cee6dada47aa19401c1329','apt_sources':'empty','bootstrap_sha256':digest}
+          if props!=expected: raise SystemExit('Bootstrap identity/hash mismatch')
+          cfg=json.loads((d/'build-config.json').read_text())
+          if cfg.get('app_id')!='org.ncrox.termuxfork' or cfg.get('architecture')!='aarch64' or cfg.get('termux_packages_source',{}).get('commit')!=expected['packages_commit']: raise SystemExit('Config identity mismatch')
           with zipfile.ZipFile(zpath) as z:
-              if z.testzip() is not None: raise SystemExit('Corrupt bootstrap ZIP')
-              names = set()
-              for info in z.infolist():
-                  n = info.filename
-                  if PurePosixPath(n).is_absolute() or '..' in PurePosixPath(n).parts or chr(92) in n or n in names:
-                      raise SystemExit('Unsafe or duplicate ZIP path')
-                  names.add(n)
-                  if info.external_attr >> 16 & 0o170000 == 0o120000: raise SystemExit('Symlink in bootstrap')
+              if z.testzip(): raise SystemExit('Corrupt zip')
+              names=set()
+              for i in z.infolist():
+                  p=PurePosixPath(i.filename)
+                  if p.is_absolute() or '..' in p.parts or i.filename in names or chr(92) in i.filename: raise SystemExit('Unsafe zip path')
+                  names.add(i.filename)
+                  if i.external_attr>>16 & 0o170000 == 0o120000: raise SystemExit('Zip symlink')
               for n in ('bin/git','bin/bash','bin/apt-get','etc/apt/sources.list'):
-                  if n not in names: raise SystemExit('Missing required bootstrap path: ' + n)
-              if not z.read('bin/git') or z.read('etc/apt/sources.list') != b'': raise SystemExit('Git absent or apt sources are not empty')
-              if any(n.startswith('etc/apt/sources.list.d/') for n in names): raise SystemExit('Unapproved apt source present')
-          gradle = Path('app/build.gradle').read_text()
-          strings = Path('app/src/main/res/values/strings.xml').read_text()
-          icon = base64.decodebytes(Path('app/ncrox_original_icon.png.base64').read_bytes())
-          if 'applicationId ' + chr(39) + 'org.ncrox.termuxfork' + chr(39) not in gradle or 'TERMUX_APP_NAME = ' + chr(39) + 'Satanachia Ncrox' + chr(39) not in gradle or 'TERMUX_PACKAGE_NAME = ' + chr(39) + 'org.ncrox.termuxfork' + chr(39) not in gradle or '&TERMUX_APP_NAME;' not in strings:
-              raise SystemExit('App ID or display-name mismatch')
-          if not icon.startswith(bytes.fromhex('89504e470d0a1a0a')) or 'ncrox_original_icon.png.base64' not in gradle:
-              raise SystemExit('Expected original icon asset missing')
-          stage = Path('app/src/main/cpp')
-          stage.mkdir(parents=True, exist_ok=True)
-          (stage / 'bootstrap-aarch64.zip').write_bytes(zpath.read_bytes())
-          (stage / 'ncrox-bootstrap-prefix-verified.txt').write_text((d / 'ncrox-bootstrap-prefix-verified.txt').read_text())
-          print('Verified app identity, original icon, Git bootstrap, architecture, checksum, and empty apt sources')
+                  if n not in names: raise SystemExit('Missing '+n)
+              if not z.read('bin/git') or z.read('etc/apt/sources.list')!=b'': raise SystemExit('Git or empty apt source check failed')
+              if any(n.startswith('etc/apt/sources.list.d/') for n in names): raise SystemExit('Unexpected apt source')
+          g=Path('app/build.gradle').read_text(); s=Path('app/src/main/res/values/strings.xml').read_text(); icon=base64.decodebytes(Path('app/ncrox_original_icon.png.base64').read_bytes())
+          q=chr(39)
+          if 'applicationId '+q+'org.ncrox.termuxfork'+q not in g or 'TERMUX_APP_NAME = '+q+'Satanachia Ncrox'+q not in g or 'TERMUX_PACKAGE_NAME = '+q+'org.ncrox.termuxfork'+q not in g or '&TERMUX_APP_NAME;' not in s: raise SystemExit('App identity mismatch')
+          if not icon.startswith(bytes.fromhex('89504e470d0a1a0a')) or 'ncrox_original_icon.png.base64' not in g: raise SystemExit('Original icon missing')
+          target=Path('app/src/main/cpp'); target.mkdir(parents=True,exist_ok=True); (target/'bootstrap-aarch64.zip').write_bytes(zpath.read_bytes()); (target/'ncrox-bootstrap-prefix-verified.txt').write_text((d/'ncrox-bootstrap-prefix-verified.txt').read_text())
           PY
-      - name: Set up Java 17 and Android SDK
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v3
-      - name: Install pinned Android SDK and NDK
-        run: sdkmanager 'platforms;android-36' 'ndk;29.0.14206865'
-      - name: Install compatible Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - run: sdkmanager 'platforms;android-36' 'ndk;29.0.14206865'
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
-      - name: Build ARM64 debug APK only
-        shell: bash
+      - name: Build ARM64 debug APK
         env:
           TERMUX_PACKAGE_VARIANT: apt-android-7
           TERMUX_SPLIT_APKS_FOR_DEBUG_BUILDS: '1'
@@ -117,13 +85,10 @@ jobs:
           set -euo pipefail
           gradle --no-daemon :app:assembleDebug
           apk=app/build/outputs/apk/debug/termux-app_${TERMUX_APK_VERSION_TAG}_arm64-v8a.apk
-          test -s $apk
-          mkdir -p ci-apk
-          cp $apk ci-apk/Satanachia-Ncrox-arm64-debug.apk
-          (cd ci-apk && sha256sum Satanachia-Ncrox-arm64-debug.apk > SHA256SUMS.txt)
-          printf '%s\n' 'CI-only debug APK; not Android-device tested; do not distribute as a release.' > ci-apk/TESTING-STATUS.txt
-      - name: Upload short-lived CI artifact only
-        uses: actions/upload-artifact@v4
+          test -s $apk; mkdir -p ci-apk; cp $apk ci-apk/Satanachia-Ncrox-arm64-debug.apk
+          cd ci-apk; sha256sum Satanachia-Ncrox-arm64-debug.apk > SHA256SUMS.txt
+          printf '%s\n' 'CI-only, not Android tested; do not distribute as a release.' > TESTING-STATUS.txt
+      - uses: actions/upload-artifact@v4
         with:
           name: Satanachia-Ncrox-arm64-debug-ci-only
           path: ci-apk/
