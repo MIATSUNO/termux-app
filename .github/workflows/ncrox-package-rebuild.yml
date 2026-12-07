@@ -1,6 +1,9 @@
 name: Ncrox Bionic package rebuild (aarch64)
 
 on:
+  push:
+    branches: [satanachia-ncrox-integration]
+    paths: [.github/workflows/ncrox-package-rebuild.yml]
   workflow_dispatch:
     inputs:
       confirm:
@@ -31,7 +34,7 @@ jobs:
       - name: Require explicit confirmation
         shell: bash
         run: |
-          if [[ "${{ inputs.confirm }}" != "yes" ]]; then
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.confirm }}" != "yes" ]]; then
             echo "::error title=Build not confirmed::Choose yes to authorize the resource-intensive package build."
             exit 1
           fi
@@ -81,6 +84,7 @@ jobs:
         shell: bash
         run: |
           set +e
+          cd termux-packages
           ./scripts/run-docker.sh ./build-package.sh -a aarch64 bash coreutils git apt python python-pip 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
           status=${PIPESTATUS[0]}
           set -e
@@ -95,8 +99,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p artifact/debs
-          if [[ -d termux-packages/debs ]]; then
-            find termux-packages/debs -maxdepth 1 -type f -name '*.deb' -exec cp -t artifact/debs {} + || true
+          if [[ -d termux-packages/output ]]; then
+            find termux-packages/output -maxdepth 1 -type f -name '*.deb' -exec cp -t artifact/debs {} + || true
           fi
           [[ ! -f build.log ]] || cp build.log artifact/build.log
           if compgen -G 'artifact/debs/*.deb' >/dev/null; then
