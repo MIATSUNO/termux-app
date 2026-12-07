@@ -76,13 +76,14 @@ jobs:
         working-directory: ${{ runner.temp }}/termux-packages
         run: |
           set -euo pipefail
-          set -euo pipefail
-          # The pinned packages revision requires NDK r28c; install its exact SDK/NDK into the build container before compiling.
-          ./scripts/run-docker.sh ./scripts/setup-android-sdk.sh
+          # Capture both provisioning and build output; the pinned source requires NDK r28c.
           log="$RUNNER_TEMP/bootstrap-build.log"
           : > "$log"
           build_status=0
-          ./scripts/run-docker.sh ./scripts/build-bootstraps.sh --architectures aarch64 --packages-post-additional git >"$log" 2>&1 || build_status=$?
+          ./scripts/run-docker.sh ./scripts/setup-android-sdk.sh >"$log" 2>&1 || build_status=$?
+          if [ "$build_status" -eq 0 ]; then
+            ./scripts/run-docker.sh ./scripts/build-bootstraps.sh --architectures aarch64 --packages-post-additional git >>"$log" 2>&1 || build_status=$?
+          fi
           if [ "$build_status" -eq 0 ] && [ ! -s bootstrap-aarch64.zip ]; then
             printf '%s\n' 'Builder exited successfully but bootstrap-aarch64.zip is missing.' > "$log"
             build_status=1
