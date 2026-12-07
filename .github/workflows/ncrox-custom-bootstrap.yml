@@ -4,6 +4,9 @@ name: Ncrox Termux fork bootstrap
 
 on:
   workflow_dispatch:
+  push:
+    branches: [satanachia-ncrox-integration]
+    paths: ['.github/workflows/ncrox-custom-bootstrap.yml']
 
 permissions:
   contents: read
