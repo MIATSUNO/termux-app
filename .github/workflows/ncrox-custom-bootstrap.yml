@@ -77,6 +77,8 @@ jobs:
         run: |
           set -euo pipefail
           set -euo pipefail
+          # The pinned packages revision requires NDK r28c; install its exact SDK/NDK into the build container before compiling.
+          ./scripts/run-docker.sh ./scripts/setup-android-sdk.sh
           log="$RUNNER_TEMP/bootstrap-build.log"
           : > "$log"
           build_status=0
@@ -140,13 +142,13 @@ jobs:
               cat "$RUNNER_TEMP/bootstrap-build-tail.txt"
               printf '```\n'
             } >> "$GITHUB_STEP_SUMMARY"
-            printf '::%s::\n' "$marker"
             while IFS= read -r line; do
               safe="${line//'%'/'%25'}"
               safe="${safe//$'\r'/'%0D'}"
               safe="${safe//$'\n'/'%0A'}"
               printf '::error::%s\n' "$safe"
             done < "$RUNNER_TEMP/bootstrap-build-tail.txt"
+            printf '::%s::\n' "$marker"
             echo "::error title=Bootstrap build failed::Builder exit code $build_status; redacted diagnostic annotations follow."
             exit "$build_status"
           fi
