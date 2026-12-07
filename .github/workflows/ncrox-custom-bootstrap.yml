@@ -143,13 +143,13 @@ jobs:
               cat "$RUNNER_TEMP/bootstrap-build-tail.txt"
               printf '```\n'
             } >> "$GITHUB_STEP_SUMMARY"
+            printf '::%s::\n' "$marker"
             while IFS= read -r line; do
               safe="${line//'%'/'%25'}"
               safe="${safe//$'\r'/'%0D'}"
               safe="${safe//$'\n'/'%0A'}"
               printf '::error::%s\n' "$safe"
             done < "$RUNNER_TEMP/bootstrap-build-tail.txt"
-            printf '::%s::\n' "$marker"
             echo "::error title=Bootstrap build failed::Builder exit code $build_status; redacted diagnostic annotations follow."
             exit "$build_status"
           fi
