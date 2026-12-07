@@ -1,0 +1,60 @@
+name: Ncrox integrate verified assets
+on:
+  push:
+    branches: [satanachia-ncrox-integration]
+    paths: ['.github/workflows/ncrox-complete-integration.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: ncrox-integrate-assets
+  cancel-in-progress: false
+jobs:
+  integrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: satanachia-ncrox-integration
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Apply verified changes one file at a time
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          integrate_patch() {
+            local patch="$1" file="$2" expected="$3" actual
+            actual="$(git hash-object "$file")"
+            if [ "$actual" = "$expected" ]; then echo "Already integrated: $file"; return; fi
+            git apply --check "$patch"
+            git apply "$patch"
+            test "$(git hash-object "$file")" = "$expected"
+            git add "$file"
+            git commit -m "Integrate Ncrox $(basename "$file") [skip ci]"
+            git push origin HEAD:refs/heads/satanachia-ncrox-integration
+          }
+          integrate_patch ncrox-integration/TermuxActivity.patch app/src/main/java/com/termux/app/TermuxActivity.java 25f8a46efea3b86910ded8933886ac13a1e62c9a
+          integrate_patch ncrox-integration/TermuxConstants.patch termux-shared/src/main/java/com/termux/shared/termux/TermuxConstants.java 13fe0fce65dada10e9335dfdfe264893c84c3791
+      - name: Restore original icon from verified release
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/original.apk" 'https://github.com/MIATSUNO/Ncrox-Android/releases/download/Alk/com.ncrox.satanachia.apk'
+          echo '27eb37ba29e613b0855894732f60fa350078e40431167a16e459c6505c159b80  '"$RUNNER_TEMP/original.apk" | sha256sum -c -
+          python3 - <<'PY'
+          import base64, hashlib, os, pathlib, zipfile
+          with zipfile.ZipFile(os.environ['RUNNER_TEMP']+'/original.apk') as z:
+              icon = z.read('res/drawable/app_icon.png')
+          assert hashlib.sha256(icon).hexdigest() == '6839a389f206ac8969fe504b653b0f3eedf5e1fd68897058cd8c012f023086ba'
+          text = base64.b64encode(icon)+b'\n'
+          assert hashlib.sha256(text).hexdigest() == 'cce402de01fe05536b453ddb810d1016c968a75303d170d2432f24dab75222c7'
+          pathlib.Path('app/ncrox_original_icon.png.base64').write_bytes(text)
+          PY
+          git add app/ncrox_original_icon.png.base64
+          if ! git diff --cached --quiet; then
+            git commit -m 'Integrate original Ncrox icon [skip ci]'
+            git push origin HEAD:refs/heads/satanachia-ncrox-integration
+          fi
