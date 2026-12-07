@@ -122,7 +122,7 @@ jobs:
                   tail.append('[REDACTED PRIVATE KEY BLOCK]')
                   in_private_key = True
                   continue
-              line = sanitize(line)
+              line = sanitize(line).replace('`', '\u02cb')
               if not line.strip():
                   continue
               tail.append(line)
@@ -135,6 +135,11 @@ jobs:
           report = [f'[diagnostic] captured {len(text.encode())} bytes across {len(lines)} lines; showing redacted failure clues and tail.'] + selected[-32:]
           target.write_text('\n'.join(report) + '\n')
           PY
+            {
+              printf '# Bootstrap build failed\n\nExit code: `%s`\n\n```text\n' "$build_status"
+              cat "$RUNNER_TEMP/bootstrap-build-tail.txt"
+              printf '```\n'
+            } >> "$GITHUB_STEP_SUMMARY"
             while IFS= read -r line; do
               safe="${line//'%'/'%25'}"
               safe="${safe//$'\r'/'%0D'}"
