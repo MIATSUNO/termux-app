@@ -76,7 +76,68 @@ jobs:
         working-directory: ${{ runner.temp }}/termux-packages
         run: |
           set -euo pipefail
-          ./scripts/run-docker.sh ./scripts/build-bootstraps.sh --architectures aarch64 --packages-post-additional git > >(tee "$RUNNER_TEMP/build.log") 2>&1 || { sleep 2; tail -n 20 "$RUNNER_TEMP/build.log" | while IFS= read -r line; do echo "::error::$line"; done; exit 1; }
+          set -euo pipefail
+          log="$RUNNER_TEMP/bootstrap-build.log"
+          : > "$log"
+          build_status=0
+          ./scripts/run-docker.sh ./scripts/build-bootstraps.sh --architectures aarch64 --packages-post-additional git >"$log" 2>&1 || build_status=$?
+          if [ "$build_status" -eq 0 ] && [ ! -s bootstrap-aarch64.zip ]; then
+            printf '%s\n' 'Builder exited successfully but bootstrap-aarch64.zip is missing.' > "$log"
+            build_status=1
+          fi
+          if [ "$build_status" -ne 0 ]; then
+            marker="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+            printf '::stop-commands::%s\n' "$marker"
+            python3 - "$log" "$RUNNER_TEMP/bootstrap-build-tail.txt" <<'PY'
+          from collections import deque
+          from pathlib import Path
+          import re, sys
+          source, target = map(Path, sys.argv[1:])
+          tail = deque(maxlen=30)
+          in_private_key = False
+          token_patterns = [
+              re.compile(r'(?i)\b(gh[opurs]_[A-Za-z0-9_]{15,}|github_pat_[A-Za-z0-9_]{15,})\b'),
+              re.compile(r'(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]+'),
+              re.compile(r'(?i)(\b[\w.-]*(?:TOKEN|PASSWORD|PASSWD|SECRET|PRIVATE[_-]?KEY|API[_-]?KEY)[\w.-]*\s*[=:]\s*)[^\s,;]+'),
+              re.compile(r'(?i)(https?://)[^/\s:@]+:[^/\s@]+@'),
+              re.compile(r'\bAKIA[0-9A-Z]{16}\b'),
+          ]
+          with source.open(errors='replace') as stream:
+              for raw_line in stream:
+                  line = raw_line.rstrip('\r\n')
+                  if in_private_key:
+                      if '-----END ' in line and 'PRIVATE KEY-----' in line:
+                          in_private_key = False
+                      continue
+                  if '-----BEGIN ' in line and 'PRIVATE KEY-----' in line:
+                      tail.append('[REDACTED PRIVATE KEY BLOCK]')
+                      in_private_key = True
+                      continue
+                  line = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', line)
+                  for pattern in token_patterns:
+                      if 'AKIA' in pattern.pattern:
+                          line = pattern.sub('[REDACTED_AWS_KEY]', line)
+                      elif 'Bearer' in pattern.pattern:
+                          line = pattern.sub(r'\1[REDACTED]', line)
+                      elif 'http' in pattern.pattern:
+                          line = pattern.sub(r'\1[REDACTED]@', line)
+                      elif 'TOKEN' in pattern.pattern:
+                          line = pattern.sub(r'\1[REDACTED]', line)
+                      else:
+                          line = pattern.sub('[REDACTED_TOKEN]', line)
+                  tail.append(line[:500])
+          target.write_text('\n'.join(tail) + ('\n' if tail else 'No builder output was captured.\n'))
+          PY
+            while IFS= read -r line; do
+              safe="${line//'%'/'%25'}"
+              safe="${safe//$'\r'/'%0D'}"
+              safe="${safe//$'\n'/'%0A'}"
+              printf '::error::%s\n' "$safe"
+            done < "$RUNNER_TEMP/bootstrap-build-tail.txt"
+            printf '::%s::\n' "$marker"
+            echo "::error title=Bootstrap build failed::Builder exit code $build_status; only redacted tail lines are shown above."
+            exit "$build_status"
+          fi
           test -s bootstrap-aarch64.zip
 
       - name: Remove incompatible official apt sources and validate payload
