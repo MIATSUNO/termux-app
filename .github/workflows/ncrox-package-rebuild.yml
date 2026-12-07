@@ -2,8 +2,10 @@ name: Ncrox Bionic package rebuild (aarch64)
 
 on:
   push:
-    branches: [satanachia-ncrox-integration]
-    paths: [.github/workflows/ncrox-package-rebuild.yml]
+    branches:
+      - satanachia-ncrox-integration
+    paths:
+      - .github/workflows/ncrox-package-rebuild.yml
   workflow_dispatch:
     inputs:
       confirm:
@@ -34,7 +36,7 @@ jobs:
       - name: Require explicit confirmation
         shell: bash
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.confirm }}" != "yes" ]]; then
+          if [[ "${{ inputs.confirm }}" != "yes" ]]; then
             echo "::error title=Build not confirmed::Choose yes to authorize the resource-intensive package build."
             exit 1
           fi
@@ -84,14 +86,33 @@ jobs:
         shell: bash
         run: |
           set +e
-          cd termux-packages
           ./scripts/run-docker.sh ./build-package.sh -a aarch64 bash coreutils git apt python python-pip 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
           status=${PIPESTATUS[0]}
           set -e
           if (( status != 0 )); then
-            echo "::error title=Package build failed::Exit $status; see build.log in the explicitly non-release artifact."
+            echo "::error title=Package build failed::Exit $status; see build-error annotations and build.log in the diagnostic artifact."
             exit "$status"
           fi
+
+      - name: Annotate concise package build errors
+        if: failure() && steps.build.outcome == 'failure'
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          log = pathlib.Path("build.log")
+          if not log.exists():
+              print("::error title=Build diagnostics unavailable::build.log was not created.")
+              raise SystemExit(0)
+          lines = log.read_text(errors="replace").splitlines()
+          needles = re.compile(r"(error:|fatal:|failed|failure|not found|no such file|cannot |could not|exception|traceback|denied)", re.I)
+          matches = [line.strip() for line in lines if needles.search(line)]
+          chosen = matches[-8:] if matches else [line.strip() for line in lines[-8:]]
+          for line in chosen:
+              line = re.sub(r"\x1b\[[0-9;]*m", "", line)
+              line = line[:700].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C")
+              print(f"::error title=Build log detail::{line}")
+          PY
 
       - name: Assemble unsigned, non-release artifact and indexes
         if: always()
@@ -99,13 +120,21 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p artifact/debs
-          if [[ -d termux-packages/output ]]; then
-            find termux-packages/output -maxdepth 1 -type f -name '*.deb' -exec cp -t artifact/debs {} + || true
+          if [[ -d termux-packages/debs ]]; then
+            find termux-packages/debs -maxdepth 1 -type f -name '*.deb' -exec cp -t artifact/debs {} + || true
           fi
           [[ ! -f build.log ]] || cp build.log artifact/build.log
           if compgen -G 'artifact/debs/*.deb' >/dev/null; then
             (cd artifact/debs && dpkg-scanpackages --multiversion . /dev/null > Packages)
             gzip -9n -c artifact/debs/Packages > artifact/debs/Packages.gz
+            : > artifact/package-verification.txt
+            for deb in artifact/debs/*.deb; do
+              arch="$(dpkg-deb -f "$deb" Architecture)"
+              [[ "$arch" == "aarch64" ]] || { echo "Unexpected architecture $arch in $deb"; exit 1; }
+              printf '%s\t%s\t%s\n' "$(basename "$deb")" "$arch" "$(sha256sum "$deb" | cut -d' ' -f1)" >> artifact/package-verification.txt
+            done
+            grep -Fq "TERMUX_APP__PACKAGE_NAME=\"$TERMUX_APP_ID\"" termux-packages/scripts/properties.sh || { echo 'Target app ID prefix check failed.'; exit 1; }
+            printf 'Verified app/package prefix: %s\nVerified .deb architecture: aarch64; SHA-256 recorded per package.\n' "$TERMUX_APP_ID" >> artifact/package-verification.txt
           else
             printf 'No .deb packages were produced.\n' > artifact/NO_PACKAGES.txt
           fi
