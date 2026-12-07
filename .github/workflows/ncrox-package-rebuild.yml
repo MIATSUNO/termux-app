@@ -85,6 +85,7 @@ jobs:
         id: build
         shell: bash
         run: |
+          cd termux-packages
           set +e
           ./scripts/run-docker.sh ./build-package.sh -a aarch64 bash coreutils git apt python python-pip 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
           status=${PIPESTATUS[0]}
