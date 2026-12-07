@@ -1,0 +1,26 @@
+{
+  "app_id": "org.ncrox.termuxfork",
+  "namespace": "com.termux",
+  "architecture": "aarch64",
+  "package_manager": "apt",
+  "bootstrap_packages": ["git"],
+  "termux_app_source": {
+    "repository": "https://github.com/termux/termux-app.git",
+    "commit": "8629e632fcb95da272221be327db653fb24befe9"
+  },
+  "termux_packages_source": {
+    "repository": "https://github.com/agnostic-apollo/termux-packages.git",
+    "branch": "infra-improvs",
+    "commit": "fb44d31f3445d7efd2cee6dada47aa19401c1329",
+    "reason": "Pinned infra-improvs branch head, verified to include the supported build-bootstraps.sh interface."
+  },
+  "custom_apt_repository": {
+    "url": null,
+    "signing_key_fingerprint": null,
+    "status": "BLOCKED: no owned endpoint or stable signing key configured; never fall back to the official com.termux repository"
+  },
+  "apk_signing": {
+    "status": "not performed",
+    "policy": "no release/debug APK is produced by the bootstrap workflow"
+  }
+}
