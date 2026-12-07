@@ -1,0 +1,126 @@
+name: Ncrox Bionic package rebuild (aarch64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Confirme que deseja iniciar uma compilação longa; não publica nem instala nada"
+        type: choice
+        required: true
+        default: "no"
+        options:
+          - "no"
+          - "yes"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ncrox-package-rebuild-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  rebuild:
+    if: github.ref == 'refs/heads/satanachia-ncrox-integration'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      TERMUX_PACKAGES_COMMIT: fb44d31f3445d7efd2cee6dada47aa19401c1329
+      TERMUX_APP_ID: org.ncrox.termuxfork
+    steps:
+      - name: Require explicit confirmation
+        shell: bash
+        run: |
+          if [[ "${{ inputs.confirm }}" != "yes" ]]; then
+            echo "::error title=Build not confirmed::Choose yes to authorize the resource-intensive package build."
+            exit 1
+          fi
+
+      - name: Install index tools
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq dpkg-dev
+
+      - name: Fetch pinned Termux package sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init termux-packages
+          cd termux-packages
+          git remote add origin https://github.com/termux/termux-packages.git
+          git fetch --depth=1 origin "$TERMUX_PACKAGES_COMMIT"
+          git checkout --detach FETCH_HEAD
+          actual="$(git rev-parse HEAD)"
+          [[ "$actual" == "$TERMUX_PACKAGES_COMMIT" ]] || {
+            echo "::error title=Source pin mismatch::Expected $TERMUX_PACKAGES_COMMIT; got $actual."
+            exit 1
+          }
+          echo "Using termux/termux-packages@$actual"
+
+      - name: Adapt package prefix to the independent app ID
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd termux-packages
+          python3 - "$TERMUX_APP_ID" <<'PY'
+          import pathlib, sys
+          path = pathlib.Path("scripts/properties.sh")
+          text = path.read_text()
+          original = 'TERMUX_APP__PACKAGE_NAME="com.termux"'
+          replacement = f'TERMUX_APP__PACKAGE_NAME="{sys.argv[1]}"'
+          if text.count(original) != 1:
+              raise SystemExit("Expected exactly one upstream default app-ID assignment; refusing an ambiguous patch.")
+          path.write_text(text.replace(original, replacement, 1))
+          print(f"Patched build default app ID to {sys.argv[1]} (working tree only).")
+          PY
+          grep -Fq 'TERMUX_APP__PACKAGE_NAME="org.ncrox.termuxfork"' scripts/properties.sh
+
+      - name: Build source packages for Bionic aarch64
+        id: build
+        shell: bash
+        run: |
+          set +e
+          ./scripts/run-docker.sh ./build-package.sh -a aarch64 bash coreutils git apt python python-pip 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          if (( status != 0 )); then
+            echo "::error title=Package build failed::Exit $status; see build.log in the explicitly non-release artifact."
+            exit "$status"
+          fi
+
+      - name: Assemble unsigned, non-release artifact and indexes
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifact/debs
+          if [[ -d termux-packages/debs ]]; then
+            find termux-packages/debs -maxdepth 1 -type f -name '*.deb' -exec cp -t artifact/debs {} + || true
+          fi
+          [[ ! -f build.log ]] || cp build.log artifact/build.log
+          if compgen -G 'artifact/debs/*.deb' >/dev/null; then
+            (cd artifact/debs && dpkg-scanpackages --multiversion . /dev/null > Packages)
+            gzip -9n -c artifact/debs/Packages > artifact/debs/Packages.gz
+          else
+            printf 'No .deb packages were produced.\n' > artifact/NO_PACKAGES.txt
+          fi
+          if [[ "${{ steps.build.outcome }}" == "success" ]]; then result=SUCCESS; else result=INCOMPLETE_OR_FAILED; fi
+          cat > artifact/README-NOT-FOR-DISTRIBUTION.txt <<EOF
+          STATUS: $result
+          Source: termux/termux-packages@$TERMUX_PACKAGES_COMMIT (pinned)
+          Target app ID: $TERMUX_APP_ID
+          Target: Termux Bionic aarch64; source recipes and dependencies built with the upstream package builder.
+          This is a diagnostic CI artifact only. It is unsigned, has no Release/InRelease metadata or trusted signing key,
+          is not configured as an apt repository, has not been validated on Android, and must not be installed or distributed.
+          It does not change any app repository configuration, release, or installed app/data.
+          EOF
+
+      - name: Upload diagnostic artifact only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ncrox-bionic-aarch64-unsigned-${{ github.run_id }}
+          path: artifact/
+          if-no-files-found: error
+          retention-days: 7
