@@ -46,6 +46,32 @@ jobs:
           git -C "$RUNNER_TEMP/termux-packages" checkout --detach FETCH_HEAD
           test "$(git -C "$RUNNER_TEMP/termux-packages" rev-parse HEAD)" = "$TERMUX_PACKAGES_COMMIT"
 
+      # Codeberg's official tag API maps 1.23.1 to commit 43620935a169c03ab5744d12f5917269ba92567e.
+      # Two independent downloads of that official tag archive returned SHA-256 b3fa...57ade9.
+      - name: Pin verified foot 1.23.1 archive checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/termux-packages/x11-packages/foot/build.sh" <<'PY'
+          from pathlib import Path
+          import sys
+          p = Path(sys.argv[1])
+          text = p.read_text()
+          guards = [
+              'TERMUX_PKG_VERSION="1.23.1"',
+              'TERMUX_PKG_SRCURL=https://codeberg.org/dnkl/foot/archive/${TERMUX_PKG_VERSION}.tar.gz',
+              'TERMUX_PKG_SHA256=02072b8f0aaf26907b6b02293c875539ce52fc59079344e7cf811ab03394cfa3',
+          ]
+          if any(text.count(line) != 1 for line in guards):
+              raise SystemExit("Pinned foot recipe differs from the reviewed 1.23.1 source; refusing checksum override")
+          old = guards[2]
+          new = 'TERMUX_PKG_SHA256=b3fa774983abb5f95aecca4557d146091d8666bc65fb310d4d3e38327357ade9'
+          p.write_text(text.replace(old, new, 1))
+          if new not in p.read_text():
+              raise SystemExit("Verified foot checksum update did not persist")
+          print("Applied official Codeberg foot 1.23.1 archive SHA-256")
+          PY
+
       - name: Set the package-name build property (fail closed on source drift)
         shell: bash
         run: |
@@ -70,6 +96,35 @@ jobs:
           test -f "$RUNNER_TEMP/termux-packages/packages/git/build.sh"
           grep -Fq -- '--architectures)' "$RUNNER_TEMP/termux-packages/scripts/build-bootstraps.sh"
           grep -Fq -- '--packages-post-additional)' "$RUNNER_TEMP/termux-packages/scripts/build-bootstraps.sh"
+
+      - name: Disable cross-target Python bindings in libxml2
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/termux-packages/packages/libxml2/build.sh" <<'PY'
+          from pathlib import Path
+          import sys
+          p = Path(sys.argv[1])
+          text = p.read_text()
+          guards = [
+              'TERMUX_PKG_VERSION="2.14.5"',
+              'TERMUX_PKG_SHA256=03d006f3537616833c16c53addcdc32a0eb20e55443cba4038307e3fa7d8d44b',
+              'TERMUX_PKG_SETUP_PYTHON=true',
+          ]
+          if any(text.count(line) != 1 for line in guards):
+              raise SystemExit("Pinned libxml2 recipe drifted; refusing cross-build patch")
+          old = "\n--with-python\n"
+          new = "\n--without-python\n"
+          if text.count(old) != 1:
+              raise SystemExit(f"Expected one libxml2 --with-python option; found {text.count(old)}")
+          updated = text.replace(old, new, 1)
+          if updated.count(new) != 1 or "AM_PATH_PYTHON" in updated:
+              raise SystemExit("libxml2 Python probe not safely disabled")
+          p.write_text(updated)
+          if new not in p.read_text():
+              raise SystemExit("libxml2 cross-build patch did not persist")
+          print("Disabled optional libxml2 Python bindings: cross-compiled target Python cannot run host AM_PATH_PYTHON probe")
+          PY
 
       - name: Build the custom-prefix ARM64 bootstrap with Git
         shell: bash
@@ -101,7 +156,7 @@ jobs:
           tail = deque(maxlen=20)
           signals = deque(maxlen=12)
           in_private_key = False
-          signal_rx = re.compile(r'(?i)(error|failed|fatal|cannot|no space|permission denied|not found|killed|exit code|segmentation|exception|unsupported|unable|timed out)')
+          signal_rx = re.compile(r'(?i)(error|failed|fatal|cannot|no space|permission denied|not found|killed|exit code|segmentation|exception|unsupported|unable|timed out|checking whether .*version.*\.\.\.\s*no\b)')
           token_patterns = [
               (re.compile(r'(?i)\b(gh[opurs]_[A-Za-z0-9_]{15,}|github_pat_[A-Za-z0-9_]{15,})\b'), '[REDACTED_TOKEN]'),
               (re.compile(r'(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]+'), r'\1[REDACTED]'),
