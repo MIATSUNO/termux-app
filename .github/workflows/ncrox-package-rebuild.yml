@@ -36,7 +36,7 @@ jobs:
       - name: Require explicit confirmation
         shell: bash
         run: |
-          if [[ "${{ inputs.confirm }}" != "yes" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "${{ inputs.confirm }}" != "yes" ]]; then
             echo "::error title=Build not confirmed::Choose yes to authorize the resource-intensive package build."
             exit 1
           fi
