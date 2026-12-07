@@ -25,7 +25,7 @@ jobs:
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
           path: ${{ runner.temp }}/bootstrap
-      - name: Verify bootstrap zip, identity, Git, and original app assets
+      - name: Verify bootstrap
         shell: bash
         env:
           ARTIFACT_DIR: ${{ runner.temp }}/bootstrap
@@ -35,7 +35,7 @@ jobs:
           import base64, hashlib, json, os, zipfile
           from pathlib import Path, PurePosixPath
           d=Path(os.environ['ARTIFACT_DIR']); required={'bootstrap-aarch64.zip','SHA256SUMS.txt','ncrox-bootstrap-prefix-verified.txt','build-config.json','BUILD-NOTES.txt'}
-          if not required <= {p.name for p in d.iterdir() if p.is_file()} or any(p.is_symlink() for p in d.iterdir()): raise SystemExit('Bad artifact file set')
+          if not required <= {p.name for p in d.iterdir() if p.is_file()} or any(p.is_symlink() for p in d.iterdir()): raise SystemExit('Bad artifact files')
           zpath=d/'bootstrap-aarch64.zip'; digest=hashlib.sha256(zpath.read_bytes()).hexdigest(); sums=(d/'SHA256SUMS.txt').read_text().splitlines()
           if len(sums)!=1 or sums[0].split()!=[digest,'bootstrap-aarch64.zip']: raise SystemExit('SHA256 mismatch')
           props={}
@@ -43,29 +43,28 @@ jobs:
               if not line or line.startswith('#'): continue
               if '=' not in line: raise SystemExit('Bad attestation')
               k,v=line.split('=',1)
-              if k in props: raise SystemExit('Duplicate attestation field')
+              if k in props: raise SystemExit('Duplicate attestation')
               props[k]=v
           expected={'app_id':'org.ncrox.termuxfork','architecture':'aarch64','bootstrap_variant':'apt-android-7','packages_commit':'fb44d31f3445d7efd2cee6dada47aa19401c1329','apt_sources':'empty','bootstrap_sha256':digest}
-          if props!=expected: raise SystemExit('Bootstrap identity/hash mismatch')
+          if props!=expected: raise SystemExit('Identity/hash mismatch')
           cfg=json.loads((d/'build-config.json').read_text())
-          if cfg.get('app_id')!='org.ncrox.termuxfork' or cfg.get('architecture')!='aarch64' or cfg.get('termux_packages_source',{}).get('commit')!=expected['packages_commit']: raise SystemExit('Config identity mismatch')
+          if cfg.get('app_id')!='org.ncrox.termuxfork' or cfg.get('architecture')!='aarch64' or cfg.get('termux_packages_source',{}).get('commit')!=expected['packages_commit']: raise SystemExit('Config mismatch')
           with zipfile.ZipFile(zpath) as z:
-              if z.testzip(): raise SystemExit('Corrupt zip')
+              if z.testzip(): raise SystemExit('Corrupt ZIP')
               names=set()
               for i in z.infolist():
                   p=PurePosixPath(i.filename)
-                  if p.is_absolute() or '..' in p.parts or i.filename in names or chr(92) in i.filename: raise SystemExit('Unsafe zip path')
+                  if p.is_absolute() or '..' in p.parts or i.filename in names or chr(92) in i.filename: raise SystemExit('Unsafe ZIP path')
                   names.add(i.filename)
-                  if i.external_attr>>16 & 0o170000 == 0o120000: raise SystemExit('Zip symlink')
+                  if i.external_attr>>16 & 0o170000 == 0o120000: raise SystemExit('ZIP symlink')
               for n in ('bin/git','bin/bash','bin/apt-get','etc/apt/sources.list'):
                   if n not in names: raise SystemExit('Missing '+n)
-              if not z.read('bin/git') or z.read('etc/apt/sources.list')!=b'': raise SystemExit('Git or empty apt source check failed')
-              if any(n.startswith('etc/apt/sources.list.d/') for n in names): raise SystemExit('Unexpected apt source')
-          g=Path('app/build.gradle').read_text(); s=Path('app/src/main/res/values/strings.xml').read_text(); icon=base64.decodebytes(Path('app/ncrox_original_icon.png.base64').read_bytes())
-          q=chr(39)
+              if not z.read('bin/git') or z.read('etc/apt/sources.list')!=b'': raise SystemExit('Git/apt check failed')
+              if any(n.startswith('etc/apt/sources.list.d/') for n in names): raise SystemExit('APT source fragment')
+          g=Path('app/build.gradle').read_text(); s=Path('app/src/main/res/values/strings.xml').read_text(); icon=base64.decodebytes(Path('app/ncrox_original_icon.png.base64').read_bytes()); q=chr(39)
           if 'applicationId '+q+'org.ncrox.termuxfork'+q not in g or 'TERMUX_APP_NAME = '+q+'Satanachia Ncrox'+q not in g or 'TERMUX_PACKAGE_NAME = '+q+'org.ncrox.termuxfork'+q not in g or '&TERMUX_APP_NAME;' not in s: raise SystemExit('App identity mismatch')
-          if not icon.startswith(bytes.fromhex('89504e470d0a1a0a')) or 'ncrox_original_icon.png.base64' not in g: raise SystemExit('Original icon missing')
-          target=Path('app/src/main/cpp'); target.mkdir(parents=True,exist_ok=True); (target/'bootstrap-aarch64.zip').write_bytes(zpath.read_bytes()); (target/'ncrox-bootstrap-prefix-verified.txt').write_text((d/'ncrox-bootstrap-prefix-verified.txt').read_text())
+          if not icon.startswith(bytes.fromhex('89504e470d0a1a0a')) or 'ncrox_original_icon.png.base64' not in g: raise SystemExit('Icon missing')
+          t=Path('app/src/main/cpp'); t.mkdir(parents=True,exist_ok=True); (t/'bootstrap-aarch64.zip').write_bytes(zpath.read_bytes()); (t/'ncrox-bootstrap-prefix-verified.txt').write_text((d/'ncrox-bootstrap-prefix-verified.txt').read_text())
           PY
       - uses: actions/setup-java@v4
         with:
@@ -87,7 +86,8 @@ jobs:
           apk=app/build/outputs/apk/debug/termux-app_${TERMUX_APK_VERSION_TAG}_arm64-v8a.apk
           test -s $apk; mkdir -p ci-apk; cp $apk ci-apk/Satanachia-Ncrox-arm64-debug.apk
           cd ci-apk; sha256sum Satanachia-Ncrox-arm64-debug.apk > SHA256SUMS.txt
-          printf '%s\n' 'CI-only, not Android tested; do not distribute as a release.' > TESTING-STATUS.txt
+          printf '%s
+' 'CI only, not device tested; do not distribute as release.' > TESTING-STATUS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: Satanachia-Ncrox-arm64-debug-ci-only
