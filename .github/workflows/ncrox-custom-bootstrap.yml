@@ -1,0 +1,111 @@
+# Copy into .github/workflows only after review; intentionally not installed or run here.
+# Builds a source bootstrap artifact only. Does not build/sign an APK or publish an apt repo.
+name: Ncrox Termux fork bootstrap
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ncrox-termuxfork-bootstrap
+  cancel-in-progress: false
+
+jobs:
+  build-aarch64-bootstrap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Checkout this repository (workflow and staging helper)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check builder capacity and Docker
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h "$GITHUB_WORKSPACE"
+          docker --version
+          python3 --version
+          command -v unzip
+
+      - name: Fetch pinned Termux package build sources
+        shell: bash
+        env:
+          TERMUX_PACKAGES_COMMIT: fb44d31f3445d7efd2cee6dada47aa19401c1329
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/termux-packages"
+          git -C "$RUNNER_TEMP/termux-packages" remote add origin https://github.com/agnostic-apollo/termux-packages.git
+          git -C "$RUNNER_TEMP/termux-packages" fetch --depth=1 origin "$TERMUX_PACKAGES_COMMIT"
+          git -C "$RUNNER_TEMP/termux-packages" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/termux-packages" rev-parse HEAD)" = "$TERMUX_PACKAGES_COMMIT"
+
+      - name: Set the package-name build property (fail closed on source drift)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/termux-packages/scripts/properties.sh" <<PY
+          from pathlib import Path
+          import sys
+          p = Path(sys.argv[1])
+          text = p.read_text()
+          old = 'TERMUX_APP__PACKAGE_NAME="com.termux"'
+          new = 'TERMUX_APP__PACKAGE_NAME="org.ncrox.termuxfork"'
+          if text.count(old) != 1:
+              raise SystemExit(f"Expected exactly one pinned upstream setting; found {text.count(old)}")
+          p.write_text(text.replace(old, new, 1))
+          if 'TERMUX_APP_PACKAGE="$TERMUX_APP__PACKAGE_NAME"' not in p.read_text():
+              raise SystemExit("Deprecated package alias no longer follows the custom package name")
+          print("Pinned build property: org.ncrox.termuxfork")
+          PY
+
+          # Guard the pinned CLI and package source instead of relying on docs
+          # for a different revision. This commit accepts these flags, not --add or -f.
+          test -f "$RUNNER_TEMP/termux-packages/packages/git/build.sh"
+          grep -Fq -- '--architectures)' "$RUNNER_TEMP/termux-packages/scripts/build-bootstraps.sh"
+          grep -Fq -- '--packages-post-additional)' "$RUNNER_TEMP/termux-packages/scripts/build-bootstraps.sh"
+
+      - name: Build the custom-prefix ARM64 bootstrap with Git
+        shell: bash
+        working-directory: ${{ runner.temp }}/termux-packages
+        run: |
+          set -euo pipefail
+          ./scripts/run-docker.sh ./scripts/build-bootstraps.sh --architectures aarch64 --packages-post-additional git
+          test -s bootstrap-aarch64.zip
+
+      - name: Remove incompatible official apt sources and validate payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          python3 output/ncrox-termuxfork-bootstrap/sanitize_bootstrap.py \
+            "$RUNNER_TEMP/termux-packages/bootstrap-aarch64.zip" dist/bootstrap-aarch64.zip
+          unzip -t dist/bootstrap-aarch64.zip
+          sha256sum dist/bootstrap-aarch64.zip > dist/SHA256SUMS.txt
+          BOOTSTRAP_SHA256="$(cut -d ' ' -f 1 dist/SHA256SUMS.txt)"
+          cat > dist/ncrox-bootstrap-prefix-verified.txt <<EOF
+          app_id=org.ncrox.termuxfork
+          architecture=aarch64
+          bootstrap_variant=apt-android-7
+          packages_commit=fb44d31f3445d7efd2cee6dada47aa19401c1329
+          apt_sources=empty
+          bootstrap_sha256=${BOOTSTRAP_SHA256}
+          EOF
+          cp output/ncrox-termuxfork-bootstrap/config.json dist/build-config.json
+          printf '%s\n' \
+            'packages source: https://github.com/agnostic-apollo/termux-packages.git' \
+            'packages commit: fb44d31f3445d7efd2cee6dada47aa19401c1329' \
+            'builder: scripts/build-bootstraps.sh --architectures aarch64 --packages-post-additional git' \
+            'APT source list: intentionally empty; no custom signed repository exists yet' \
+            'APK: not built or signed' > dist/BUILD-NOTES.txt
+
+      - name: Upload isolated bootstrap artifact (no release or publication)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ncrox-termuxfork-bootstrap-aarch64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
