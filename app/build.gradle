@@ -2,6 +2,16 @@ plugins {
     id "com.android.application"
 }
 
+// Decode the exact original artwork before Android resources are inspected.
+def encodedNcroxIcon = file("ncrox_original_icon.png.base64")
+def decodedNcroxIcon = file("src/main/res/drawable/ncrox_original_icon.png")
+if (!encodedNcroxIcon.isFile()) throw new GradleException("Original Ncrox icon is missing")
+byte[] iconBytes = java.util.Base64.getMimeDecoder().decode(encodedNcroxIcon.text)
+if (!decodedNcroxIcon.isFile() || !java.util.Arrays.equals(decodedNcroxIcon.bytes, iconBytes)) {
+    decodedNcroxIcon.parentFile.mkdirs()
+    decodedNcroxIcon.bytes = iconBytes
+}
+
 ext {
     // The packageVariant defines the bootstrap variant that will be included in the app APK.
     // This must be supported by com.termux.shared.termux.TermuxBootstrap.PackageVariant or app will
@@ -13,7 +23,7 @@ ext {
 }
 
 android {
-    namespace "com.termux"
+    namespace "com.termux" // Java namespace stays upstream; applicationId is independent.
 
     compileSdkVersion project.properties.compileSdkVersion.toInteger()
     ndkVersion = System.getenv("JITPACK_NDK_VERSION") ?: project.properties.ndkVersion
@@ -41,7 +51,9 @@ android {
     }
 
     defaultConfig {
-        minSdkVersion project.properties.minSdkVersion.toInteger()
+        applicationId "org.ncrox.termuxfork"
+        // apt-android-7 bootstrap binaries require Android API 24 or newer.
+        minSdkVersion Math.max(project.properties.minSdkVersion.toInteger(), 24)
         targetSdkVersion project.properties.targetSdkVersion.toInteger()
         versionCode 118
         versionName "0.118.0"
@@ -51,8 +63,8 @@ android {
 
         buildConfigField "String", "TERMUX_PACKAGE_VARIANT", "\"" + project.ext.packageVariant + "\"" // Used by TermuxApplication class
 
-        manifestPlaceholders.TERMUX_PACKAGE_NAME = "com.termux"
-        manifestPlaceholders.TERMUX_APP_NAME = "Termux"
+        manifestPlaceholders.TERMUX_PACKAGE_NAME = "org.ncrox.termuxfork"
+        manifestPlaceholders.TERMUX_APP_NAME = "Satanachia Ncrox"
         manifestPlaceholders.TERMUX_API_APP_NAME = "Termux:API"
         manifestPlaceholders.TERMUX_BOOT_APP_NAME = "Termux:Boot"
         manifestPlaceholders.TERMUX_FLOAT_APP_NAME = "Termux:Float"
@@ -71,7 +83,8 @@ android {
                 enable ((gradle.startParameter.taskNames.any { it.contains("Debug") } && splitAPKsForDebugBuilds == "1") ||
                     (gradle.startParameter.taskNames.any { it.contains("Release") } && splitAPKsForReleaseBuilds == "1"))
                 reset ()
-                include 'x86', 'x86_64', 'armeabi-v7a', 'arm64-v8a'
+                // The isolated bootstrap artifact is built and verified for ARM64 only.
+                include 'arm64-v8a'
                 universalApk true
             }
         }
@@ -164,80 +177,68 @@ def validateVersionName(String versionName) {
         throw new GradleException("The versionName '"  + versionName + "' is not a valid version as per semantic version '2.0.0' spec in the format 'major.minor.patch(-prerelease)(+buildmetadata)'. https://semver.org/spec/v2.0.0.html.")
 }
 
-def downloadBootstrap(String arch, String expectedChecksum, String version) {
-    def digest = java.security.MessageDigest.getInstance("SHA-256")
+// Never download or package the official com.termux bootstrap. The custom ARM64 archive
+// and its build attestation must be staged explicitly by the separate bootstrap workflow.
+def customBootstrap = file("src/main/cpp/bootstrap-aarch64.zip")
+def customBootstrapAttestation = file("src/main/cpp/ncrox-bootstrap-prefix-verified.txt")
 
-    def localUrl = "src/main/cpp/bootstrap-" + arch + ".zip"
-    def file = new File(projectDir, localUrl)
-    if (file.exists()) {
-        def buffer = new byte[8192]
-        def input = new FileInputStream(file)
-        while (true) {
-            def readBytes = input.read(buffer)
-            if (readBytes < 0) break
-            digest.update(buffer, 0, readBytes)
-        }
-        def checksum = new BigInteger(1, digest.digest()).toString(16)
-        while (checksum.length() < 64) { checksum = "0" + checksum }
-        if (checksum == expectedChecksum) {
-            return
-        } else {
-            logger.quiet("Deleting old local file with wrong hash: " + localUrl + ": expected: " + expectedChecksum + ", actual: " + checksum)
-            file.delete()
-        }
-    }
-
-    def remoteUrl = "https://github.com/termux/termux-packages/releases/download/bootstrap-" + version + "/bootstrap-" + arch + ".zip"
-    logger.quiet("Downloading " + remoteUrl + " ...")
-
-    file.parentFile.mkdirs()
-    def out = new BufferedOutputStream(new FileOutputStream(file))
-
-    def connection = new URL(remoteUrl).openConnection()
-    connection.setInstanceFollowRedirects(true)
-    def digestStream = new java.security.DigestInputStream(connection.inputStream, digest)
-    out << digestStream
-    out.close()
-
-    def checksum = new BigInteger(1, digest.digest()).toString(16)
-    while (checksum.length() < 64) { checksum = "0" + checksum }
-    if (checksum != expectedChecksum) {
-        file.delete()
-        throw new GradleException("Wrong checksum for " + remoteUrl + ": expected: " + expectedChecksum + ", actual: " + checksum)
-    }
-}
-
-clean {
+tasks.register("verifyNcroxBootstrap") {
+    inputs.files(customBootstrap, customBootstrapAttestation)
     doLast {
-        def tree = fileTree(new File(projectDir, 'src/main/cpp'))
-        tree.include 'bootstrap-*.zip'
-        tree.each { it.delete() }
-    }
-}
-
-task downloadBootstraps() {
-    doLast {
-        def packageVariant = project.ext.packageVariant
-        if (packageVariant == "apt-android-7") {
-            def version = "2026.02.12-r1" + "%2B" + "apt.android-7"
-            downloadBootstrap("aarch64", "ea2aeba8819e517db711f8c32369e89e7c52cee73e07930ff91185e1ab93f4f3", version)
-            downloadBootstrap("arm", "a38f4d3b2f735f83be2bf54eff463e86dc32a3e2f9f861c1557c4378d249c018", version)
-            downloadBootstrap("i686", "f5bc0b025b9f3b420b5fcaeefc064f888f5f22a0d6fd7090f4aac0c33eb3555b", version)
-            downloadBootstrap("x86_64", "b7fd0f2e3a4de534be3144f9f91acc768630fc463eaf134ab2e64c545e834f7a", version)
-        } else if (packageVariant == "apt-android-5") {
-            def version = "2022.04.28-r6" + "+" + packageVariant
-            downloadBootstrap("aarch64", "913609d439415c828c5640be1b0561467e539cb1c7080662decaaca2fb4820e7", version)
-            downloadBootstrap("arm", "26bfb45304c946170db69108e5eb6e3641aad751406ce106c80df80cad2eccf8", version)
-            downloadBootstrap("i686", "46dcfeb5eef67ba765498db9fe4c50dc4690805139aa0dd141a9d8ee0693cd27", version)
-            downloadBootstrap("x86_64", "615b590679ee6cd885b7fd2ff9473c845e920f9b422f790bb158c63fe42b8481", version)
-        } else {
-            throw new GradleException("Unsupported TERMUX_PACKAGE_VARIANT \"" + packageVariant + "\"")
+        if (!customBootstrap.isFile() || !customBootstrapAttestation.isFile()) {
+            throw new GradleException("Blocked: stage the custom ARM64 bootstrap and its prefix attestation first.")
+        }
+        def attestation = new Properties()
+        customBootstrapAttestation.withInputStream { attestation.load(it) }
+        def required = [
+            app_id: "org.ncrox.termuxfork",
+            architecture: "aarch64",
+            bootstrap_variant: "apt-android-7",
+            packages_commit: "fb44d31f3445d7efd2cee6dada47aa19401c1329",
+            apt_sources: "empty"
+        ]
+        required.each { key, expected ->
+            if (attestation.getProperty(key) != expected) {
+                throw new GradleException("Blocked: bootstrap attestation mismatch for ${key}.")
+            }
+        }
+        def digest = java.security.MessageDigest.getInstance("SHA-256")
+        customBootstrap.withInputStream { stream ->
+            byte[] buffer = new byte[8192]
+            int read
+            while ((read = stream.read(buffer)) != -1) digest.update(buffer, 0, read)
+        }
+        def actualHash = digest.digest().collect { String.format("%02x", it & 0xff) }.join()
+        if (attestation.getProperty("bootstrap_sha256") != actualHash) {
+            throw new GradleException("Blocked: bootstrap archive hash does not match its attestation.")
+        }
+        def archive = new java.util.zip.ZipFile(customBootstrap)
+        try {
+            ["bin/git", "bin/bash", "bin/apt-get", "etc/apt/sources.list"].each { name ->
+                if (archive.getEntry(name) == null) throw new GradleException("Blocked: custom bootstrap lacks ${name}.")
+            }
+            if (archive.getInputStream(archive.getEntry("etc/apt/sources.list")).bytes.length != 0) {
+                throw new GradleException("Blocked: apt sources must remain empty until a signed custom repository exists.")
+            }
+            def entries = archive.entries()
+            while (entries.hasMoreElements()) {
+                def name = entries.nextElement().name
+                if (name.startsWith("etc/apt/sources.list.d/")) {
+                    throw new GradleException("Blocked: custom bootstrap contains an unapproved apt source fragment.")
+                }
+            }
+        } finally {
+            archive.close()
         }
     }
 }
 
 afterEvaluate {
     android.applicationVariants.all { variant ->
-        variant.javaCompileProvider.get().dependsOn(downloadBootstraps)
+        variant.javaCompileProvider.get().dependsOn("verifyNcroxBootstrap")
     }
+}
+
+tasks.configureEach { task ->
+    if (task.name == "preBuild") task.dependsOn("verifyNcroxBootstrap")
 }
