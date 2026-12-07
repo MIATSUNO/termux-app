@@ -126,7 +126,7 @@ jobs:
           print("Disabled optional libxml2 Python bindings: cross-compiled target Python cannot run host AM_PATH_PYTHON probe")
           PY
 
-      - name: Pin and verify xcb-proto host Python 3.12 in staging
+      - name: Pin and verify xcb-proto host Python in staging
         shell: bash
         run: |
           set -euo pipefail
@@ -143,13 +143,13 @@ jobs:
           ]
           if any(text.count(line) != 1 for line in guards):
               raise SystemExit("Pinned xcb-proto recipe drifted; refusing host Python override")
-          text = text.replace(guards[2], 'PYTHON=/usr/bin/python3.12', 1)
+          text = text.replace(guards[2], 'PYTHON=/usr/bin/python3', 1)
           hook = r'''
           termux_step_pre_configure() {
             if [[ "${TERMUX_PKG_NAME:-}" != "xcb-proto" ]]; then
               return
             fi
-            local host_python="/usr/bin/python3.12"
+            local host_python="/usr/bin/python3"
             local host_version
             if [[ "${TERMUX_PKG_EXTRA_CONFIGURE_ARGS:-}" != *"PYTHON=${host_python}"* ]]; then
               termux_error_exit "xcb-proto configure does not pin the expected absolute host Python"
@@ -158,8 +158,8 @@ jobs:
               termux_error_exit "Required host Python is missing: ${host_python}"
             fi
             host_version="$("${host_python}" -c 'import sys; print(".".join(map(str, sys.version_info[:2])))')"
-            if [[ "${host_version}" != "3.12" ]]; then
-              termux_error_exit "Expected host Python 3.12, got ${host_version} from ${host_python}"
+            if ! "${host_python}" -c 'import sys; assert sys.version_info >= (3, 8)'; then
+              termux_error_exit "Host Python 3.8 or newer required, got ${host_version} from ${host_python}"
             fi
             echo "xcb-proto configure host Python: ${host_python} (version ${host_version})"
           }
@@ -169,9 +169,9 @@ jobs:
           text = text.rstrip() + "\n\n" + hook
           p.write_text(text)
           updated = p.read_text()
-          if updated.count('PYTHON=/usr/bin/python3.12') != 1 or updated.count('termux_step_pre_configure() {') != 1:
+          if updated.count('PYTHON=/usr/bin/python3') != 1 or updated.count('termux_step_pre_configure() {') != 1:
               raise SystemExit("Staged xcb-proto Python override did not persist exactly once")
-          print("Staged xcb-proto host Python: /usr/bin/python3.12; fail-closed check runs immediately before configure")
+          print("Staged xcb-proto host Python: /usr/bin/python3; fail-closed check runs immediately before configure")
           PY
 
       - name: Build the custom-prefix ARM64 bootstrap with Git
