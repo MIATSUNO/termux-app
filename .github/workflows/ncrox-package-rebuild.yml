@@ -53,7 +53,7 @@ jobs:
           set -euo pipefail
           git init termux-packages
           cd termux-packages
-          git remote add origin https://github.com/termux/termux-packages.git
+          git remote add origin https://github.com/agnostic-apollo/termux-packages.git
           git fetch --depth=1 origin "$TERMUX_PACKAGES_COMMIT"
           git checkout --detach FETCH_HEAD
           actual="$(git rev-parse HEAD)"
@@ -61,7 +61,7 @@ jobs:
             echo "::error title=Source pin mismatch::Expected $TERMUX_PACKAGES_COMMIT; got $actual."
             exit 1
           }
-          echo "Using termux/termux-packages@$actual"
+          echo "Using agnostic-apollo/termux-packages@$actual"
 
       - name: Adapt package prefix to the independent app ID
         shell: bash
@@ -81,18 +81,38 @@ jobs:
           PY
           grep -Fq 'TERMUX_APP__PACKAGE_NAME="org.ncrox.termuxfork"' scripts/properties.sh
 
+      - name: Refresh Docker builder for the pinned NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd termux-packages
+          # Upstream documents stale builder images as the cause of NDK path/version failures.
+          ./scripts/update-docker.sh
+
+      - name: Verify pinned NDK inside Docker
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd termux-packages
+          ./scripts/run-docker.sh bash -lc 'set -euo pipefail; source ./scripts/properties.sh; : "${NDK:=$HOME/lib/android-ndk}"; test -d "$NDK"; test -s "$NDK/source.properties"; grep -Fq "Pkg.Revision = $TERMUX_NDK_VERSION" "$NDK/source.properties"; printf "Verified Docker NDK: %s (revision %s)\\n" "$NDK" "$TERMUX_NDK_VERSION"'
+
       - name: Build source packages for Bionic aarch64
         id: build
         shell: bash
         run: |
+          set -euo pipefail
           cd termux-packages
           set +e
-          ./scripts/run-docker.sh ./build-package.sh -a aarch64 bash coreutils git apt python python-pip 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+          ./scripts/run-docker.sh ./build-package.sh -a aarch64 -o ./output bash coreutils git apt python python-pip 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
           status=${PIPESTATUS[0]}
           set -e
           if (( status != 0 )); then
             echo "::error title=Package build failed::Exit $status; see build-error annotations and build.log in the diagnostic artifact."
             exit "$status"
+          fi
+          if ! find output -maxdepth 1 -type f -name '*.deb' -print -quit | grep -q .; then
+            echo "::error title=No packages produced::Expected .deb files in termux-packages/output."
+            exit 1
           fi
 
       - name: Annotate concise package build errors
@@ -121,8 +141,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p artifact/debs
-          if [[ -d termux-packages/debs ]]; then
-            find termux-packages/debs -maxdepth 1 -type f -name '*.deb' -exec cp -t artifact/debs {} + || true
+          if [[ -d termux-packages/output ]]; then
+            find termux-packages/output -maxdepth 1 -type f -name '*.deb' -exec cp -t artifact/debs {} + || true
           fi
           [[ ! -f build.log ]] || cp build.log artifact/build.log
           if compgen -G 'artifact/debs/*.deb' >/dev/null; then
@@ -142,7 +162,7 @@ jobs:
           if [[ "${{ steps.build.outcome }}" == "success" ]]; then result=SUCCESS; else result=INCOMPLETE_OR_FAILED; fi
           cat > artifact/README-NOT-FOR-DISTRIBUTION.txt <<EOF
           STATUS: $result
-          Source: termux/termux-packages@$TERMUX_PACKAGES_COMMIT (pinned)
+          Source: agnostic-apollo/termux-packages@$TERMUX_PACKAGES_COMMIT (pinned)
           Target app ID: $TERMUX_APP_ID
           Target: Termux Bionic aarch64; source recipes and dependencies built with the upstream package builder.
           This is a diagnostic CI artifact only. It is unsigned, has no Release/InRelease metadata or trusted signing key,
