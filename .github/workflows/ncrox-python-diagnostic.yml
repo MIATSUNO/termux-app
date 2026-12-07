@@ -1,0 +1,40 @@
+name: Ncrox Python build diagnostic
+on:
+  push:
+    branches: [satanachia-ncrox-integration]
+    paths: ['.github/workflows/ncrox-python-diagnostic.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  python-host-probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Fetch pinned package sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/termux-packages"
+          git -C "$RUNNER_TEMP/termux-packages" remote add origin https://github.com/agnostic-apollo/termux-packages.git
+          git -C "$RUNNER_TEMP/termux-packages" fetch --depth=1 origin fb44d31f3445d7efd2cee6dada47aa19401c1329
+          git -C "$RUNNER_TEMP/termux-packages" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/termux-packages" rev-parse HEAD)" = fb44d31f3445d7efd2cee6dada47aa19401c1329
+      - name: Check Python in package-builder container
+        working-directory: ${{ runner.temp }}/termux-packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/run-docker.sh bash -c '
+            set +e
+            echo "python3.12 via PATH:"
+            command -v python3.12
+            python3.12 -c "import sys; print(sys.executable, sys.version)"
+            echo "python3.12 exit: $?"
+            echo "absolute host Python 3.12:"
+            /usr/bin/python3.12 -c "import sys; print(sys.executable, sys.version); assert sys.version_info[:2] == (3,12)"
+            echo "absolute Python 3.12 exit: $?"
+            echo "absolute host Python 3:"
+            /usr/bin/python3 -c "import sys; print(sys.executable, sys.version)"
+            echo "absolute Python 3 exit: $?"
+          '
