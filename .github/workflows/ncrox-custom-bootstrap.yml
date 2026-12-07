@@ -46,31 +46,12 @@ jobs:
           git -C "$RUNNER_TEMP/termux-packages" checkout --detach FETCH_HEAD
           test "$(git -C "$RUNNER_TEMP/termux-packages" rev-parse HEAD)" = "$TERMUX_PACKAGES_COMMIT"
 
-      # Codeberg's official tag API maps 1.23.1 to commit 43620935a169c03ab5744d12f5917269ba92567e.
-      # Two independent downloads of that official tag archive returned SHA-256 b3fa...57ade9.
-      - name: Pin verified foot 1.23.1 archive checksum
+      # Official release tarball mirrored by Gentoo. SHA-512 is independently
+      # recorded in Gentoo commit 7cbb79d37a66af714ecfb72db60047f35126c853.
+      # The release tarball differs from the Codeberg-generated tag archive.
+      - name: Fetch verified foot 1.23.1 release from mirrors
         shell: bash
-        run: |
-          set -euo pipefail
-          python3 - "$RUNNER_TEMP/termux-packages/x11-packages/foot/build.sh" <<'PY'
-          from pathlib import Path
-          import sys
-          p = Path(sys.argv[1])
-          text = p.read_text()
-          guards = [
-              'TERMUX_PKG_VERSION="1.23.1"',
-              'TERMUX_PKG_SRCURL=https://codeberg.org/dnkl/foot/archive/${TERMUX_PKG_VERSION}.tar.gz',
-              'TERMUX_PKG_SHA256=02072b8f0aaf26907b6b02293c875539ce52fc59079344e7cf811ab03394cfa3',
-          ]
-          if any(text.count(line) != 1 for line in guards):
-              raise SystemExit("Pinned foot recipe differs from the reviewed 1.23.1 source; refusing checksum override")
-          old = guards[2]
-          new = 'TERMUX_PKG_SHA256=b3fa774983abb5f95aecca4557d146091d8666bc65fb310d4d3e38327357ade9'
-          p.write_text(text.replace(old, new, 1))
-          if new not in p.read_text():
-              raise SystemExit("Verified foot checksum update did not persist")
-          print("Applied official Codeberg foot 1.23.1 archive SHA-256")
-          PY
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/ncrox-foot-prefetch.sh"
 
       - name: Set the package-name build property (fail closed on source drift)
         shell: bash
@@ -128,117 +109,16 @@ jobs:
 
       - name: Pin and verify xcb-proto host Python in staging
         shell: bash
-        run: |
-          set -euo pipefail
-          python3 - "$RUNNER_TEMP/termux-packages/packages/xcb-proto/build.sh" <<'PY'
-          from pathlib import Path
-          import sys
-          p = Path(sys.argv[1])
-          text = p.read_text()
-          guards = [
-              'TERMUX_PKG_VERSION="1.17.0"',
-              'TERMUX_PKG_SHA256=2c1bacd2110f4799f74de6ebb714b94cf6f80fb112316b1219480fd22562148c',
-              'PYTHON=python${TERMUX_PYTHON_VERSION}',
-              'am_cv_python_pythondir=$TERMUX_PYTHON_HOME/site-packages',
-          ]
-          if any(text.count(line) != 1 for line in guards):
-              raise SystemExit("Pinned xcb-proto recipe drifted; refusing host Python override")
-          text = text.replace(guards[2], 'PYTHON=/usr/bin/python3', 1)
-          hook = r'''
-          termux_step_pre_configure() {
-            if [[ "${TERMUX_PKG_NAME:-}" != "xcb-proto" ]]; then
-              return
-            fi
-            local host_python="/usr/bin/python3"
-            local host_version
-            if [[ "${TERMUX_PKG_EXTRA_CONFIGURE_ARGS:-}" != *"PYTHON=${host_python}"* ]]; then
-              termux_error_exit "xcb-proto configure does not pin the expected absolute host Python"
-            fi
-            if [[ ! -x "${host_python}" ]]; then
-              termux_error_exit "Required host Python is missing: ${host_python}"
-            fi
-            host_version="$("${host_python}" -c 'import sys; print(".".join(map(str, sys.version_info[:2])))')"
-            if ! "${host_python}" -c 'import sys; assert sys.version_info >= (3, 8)'; then
-              termux_error_exit "Host Python 3.8 or newer required, got ${host_version} from ${host_python}"
-            fi
-            echo "xcb-proto configure host Python: ${host_python} (version ${host_version})"
-          }
-          '''
-          if 'termux_step_pre_configure() {' in text:
-              raise SystemExit("xcb-proto recipe already defines a pre-configure hook; refusing overwrite")
-          text = text.rstrip() + "\n\n" + hook
-          p.write_text(text)
-          updated = p.read_text()
-          if updated.count('PYTHON=/usr/bin/python3') != 1 or updated.count('termux_step_pre_configure() {') != 1:
-              raise SystemExit("Staged xcb-proto Python override did not persist exactly once")
-          print("Staged xcb-proto host Python: /usr/bin/python3; fail-closed check runs immediately before configure")
-          PY
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/ncrox-xcb-python-stage.sh"
 
       - name: Build the custom-prefix ARM64 bootstrap with Git
         shell: bash
         working-directory: ${{ runner.temp }}/termux-packages
-        run: |
-          set -euo pipefail
-          # Capture both provisioning and build output; the pinned source requires NDK r28c.
-          log="$RUNNER_TEMP/bootstrap-build.log"
-          : > "$log"
-          build_status=0
-          ./scripts/run-docker.sh ./scripts/setup-android-sdk.sh >"$log" 2>&1 || build_status=$?
-          if [ "$build_status" -eq 0 ]; then
-            ./scripts/run-docker.sh ./scripts/build-bootstraps.sh --architectures aarch64 --packages-post-additional git >>"$log" 2>&1 || build_status=$?
-          fi
-          if [ "$build_status" -eq 0 ] && [ ! -s bootstrap-aarch64.zip ]; then
-            printf '%s\n' 'Builder exited successfully but bootstrap-aarch64.zip is missing.' > "$log"
-            build_status=1
-          fi
-          if [ "$build_status" -ne 0 ]; then
-            marker="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
-            printf '::stop-commands::%s\n' "$marker"
-            python3 "$GITHUB_WORKSPACE/.github/scripts/sanitize-bootstrap-diagnostic.py" "$log" "$RUNNER_TEMP/bootstrap-build-tail.txt"
-            {
-              printf '# Bootstrap build failed\n\nExit code: `%s`\n\n```text\n' "$build_status"
-              cat "$RUNNER_TEMP/bootstrap-build-tail.txt"
-              printf '```\n'
-            } >> "$GITHUB_STEP_SUMMARY"
-            printf '::%s::\n' "$marker"
-            python3 - "$RUNNER_TEMP/bootstrap-build-tail.txt" <<'PY'
-          import sys
-          from pathlib import Path
-          lines = Path(sys.argv[1]).read_text().splitlines()
-          payload = '\n'.join(lines)[-15000:]
-          payload = payload.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-          print('::error title=Bootstrap diagnostic tail::' + payload)
-          PY
-            echo "::error title=Bootstrap build failed::Builder exit code $build_status; redacted diagnostic annotations follow."
-            exit "$build_status"
-          fi
-          test -s bootstrap-aarch64.zip
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/ncrox-bootstrap-build.sh"
 
       - name: Remove incompatible official apt sources and validate payload
         shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          python3 output/ncrox-termuxfork-bootstrap/sanitize_bootstrap.py \
-            "$RUNNER_TEMP/termux-packages/bootstrap-aarch64.zip" dist/bootstrap-aarch64.zip
-          unzip -t dist/bootstrap-aarch64.zip
-          sha256sum dist/bootstrap-aarch64.zip > dist/SHA256SUMS.txt
-          BOOTSTRAP_SHA256="$(cut -d ' ' -f 1 dist/SHA256SUMS.txt)"
-          cat > dist/ncrox-bootstrap-prefix-verified.txt <<EOF
-          app_id=org.ncrox.termuxfork
-          architecture=aarch64
-          bootstrap_variant=apt-android-7
-          packages_commit=fb44d31f3445d7efd2cee6dada47aa19401c1329
-          apt_sources=empty
-          bootstrap_sha256=${BOOTSTRAP_SHA256}
-          EOF
-          cp output/ncrox-termuxfork-bootstrap/config.json dist/build-config.json
-          printf '%s\n' \
-            'packages source: https://github.com/agnostic-apollo/termux-packages.git' \
-            'packages commit: fb44d31f3445d7efd2cee6dada47aa19401c1329' \
-            'builder: scripts/build-bootstraps.sh --architectures aarch64 --packages-post-additional git' \
-            'APT source list: intentionally empty; no custom signed repository exists yet' \
-            'APK: not built or signed' > dist/BUILD-NOTES.txt
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/ncrox-bootstrap-validate.sh"
 
       - name: Upload isolated bootstrap artifact (no release or publication)
         uses: actions/upload-artifact@v4
