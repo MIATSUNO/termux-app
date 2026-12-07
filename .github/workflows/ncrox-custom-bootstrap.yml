@@ -143,6 +143,7 @@ jobs:
               cat "$RUNNER_TEMP/bootstrap-build-tail.txt"
               printf '```\n'
             } >> "$GITHUB_STEP_SUMMARY"
+            printf '::%s::\n' "$marker"
             python3 - "$RUNNER_TEMP/bootstrap-build-tail.txt" <<'PY'
           import sys
           from pathlib import Path
@@ -151,7 +152,6 @@ jobs:
           payload = payload.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
           print('::error title=Bootstrap diagnostic tail::' + payload)
           PY
-            printf '::%s::\n' "$marker"
             echo "::error title=Bootstrap build failed::Builder exit code $build_status; redacted diagnostic annotations follow."
             exit "$build_status"
           fi
