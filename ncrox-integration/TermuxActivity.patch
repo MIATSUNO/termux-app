@@ -1,0 +1,10 @@
+--- a/app/src/main/java/com/termux/app/TermuxActivity.java
++++ b/app/src/main/java/com/termux/app/TermuxActivity.java
+@@ -398,6 +398,7 @@
+             if (mIsVisible) {
+                 TermuxInstaller.setupBootstrapIfNeeded(TermuxActivity.this, () -> {
+                     if (mTermuxService == null) return; // Activity might have been destroyed.
++                    NcroxRepositoryBootstrap.runOnceAfterBootstrap(TermuxActivity.this);
+                     try {
+                         boolean launchFailsafe = false;
+                         if (intent != null && intent.getExtras() != null) {
