@@ -46,28 +46,6 @@ jobs:
           git -C "$RUNNER_TEMP/termux-packages" checkout --detach FETCH_HEAD
           test "$(git -C "$RUNNER_TEMP/termux-packages" rev-parse HEAD)" = "$TERMUX_PACKAGES_COMMIT"
 
-      - name: Pin verified foot 1.23.1 archive checksum
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - "$RUNNER_TEMP/termux-packages/x11-packages/foot/build.sh" <<'PY'
-          from pathlib import Path
-          import sys
-          p = Path(sys.argv[1])
-          text = p.read_text()
-          guards = [
-              'TERMUX_PKG_VERSION="1.23.1"',
-              'TERMUX_PKG_SRCURL=https://codeberg.org/dnkl/foot/archive/${TERMUX_PKG_VERSION}.tar.gz',
-              'TERMUX_PKG_SHA256=02072b8f0aaf26907b6b02293c875539ce52fc59079344e7cf811ab03394cfa3',
-          ]
-          if any(text.count(line) != 1 for line in guards):
-              raise SystemExit("Pinned foot recipe differs from the reviewed 1.23.1 source; refusing checksum override")
-          old = guards[2]
-          new = 'TERMUX_PKG_SHA256=b3fa774983abb5f95aecca4557d146091d8666bc65fb310d4d3e38327357ade9'
-          p.write_text(text.replace(old, new, 1))
-          print("Applied verified foot 1.23.1 archive SHA-256")
-          PY
-
       - name: Set the package-name build property (fail closed on source drift)
         shell: bash
         run: |
