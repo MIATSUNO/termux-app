@@ -1,5 +1,5 @@
-# Copy into .github/workflows only after review; intentionally not installed or run here.
-# Builds a source bootstrap artifact only. Does not build/sign an APK or publish an apt repo.
+# This workflow is dispatchable from the default branch; select satanachia-ncrox-integration as the run ref.
+# Builds a bootstrap artifact only. No APK signing/release or package repository publication.
 name: Ncrox Termux fork bootstrap
 
 on:
