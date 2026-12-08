@@ -10,6 +10,21 @@ export CONTAINER_NAME="ncrox-termux-bootstrap-builder"
 log="$RUNNER_TEMP/bootstrap-build.log"
 : > "$log"
 build_status=0
+# Fix an unreachable pkgconf origin in the pinned builder setup; retain the upstream checksum.
+python3 - <<'PY_NCROX_PKGCONF'
+from pathlib import Path
+p = Path('scripts/setup-ubuntu.sh')
+s = p.read_text()
+old = 'curl -O https://distfiles.ariadne.space/pkgconf/pkgconf-${PKGCONF_VERSION}.tar.xz'
+new = 'curl --fail --location --connect-timeout 15 --max-time 90 --retry 2 -o "pkgconf-${PKGCONF_VERSION}.tar.xz" https://distfiles.ariadne.space/pkgconf/pkgconf-${PKGCONF_VERSION}.tar.xz || curl --fail --location --connect-timeout 15 --max-time 90 --retry 2 -o "pkgconf-${PKGCONF_VERSION}.tar.xz" https://mirror.clarkson.edu/gentoo/distfiles/43/pkgconf-${PKGCONF_VERSION}.tar.xz'
+for guard in ('PKGCONF_VERSION=2.3.0', 'PKGCONF_SHA256=3a9080ac51d03615e7c1910a0a2a8df08424892b5f13b0628a204d3fcce0ea8b'):
+    if s.count(guard) != 1:
+        raise SystemExit('Pinned pkgconf setup changed; refusing patch')
+if s.count(old) != 1:
+    raise SystemExit('Pinned pkgconf source changed; refusing patch')
+p.write_text(s.replace(old, new, 1))
+PY_NCROX_PKGCONF
+
 docker build --pull --file scripts/Dockerfile --tag "$builder_image" scripts >"$log" 2>&1 || build_status=$?
 if [ "$build_status" -eq 0 ]; then
   docker run --rm --entrypoint /usr/bin/python3.12 "$builder_image" -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version; print("Docker host Python:", sys.version.split()[0])' >>"$log" 2>&1 || build_status=$?
