@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [satanachia-ncrox-integration]
-    paths: ['.github/workflows/ncrox-custom-bootstrap.yml', '.github/scripts/sanitize-bootstrap-diagnostic.py']
+    paths: ['.github/workflows/ncrox-custom-bootstrap.yml', '.github/scripts/ncrox-xcb-python-stage.sh', '.github/scripts/sanitize-bootstrap-diagnostic.py']
 
 permissions:
   contents: read
@@ -111,7 +111,7 @@ jobs:
           print("Disabled optional libxml2 Python bindings: cross-compiled target Python cannot run host AM_PATH_PYTHON probe")
           PY
 
-      - name: Pin and verify xcb-proto host Python in staging
+      - name: Pin and verify host Python interpreters in staging
         shell: bash
         run: bash "$GITHUB_WORKSPACE/.github/scripts/ncrox-xcb-python-stage.sh"
 
