@@ -53,6 +53,10 @@ jobs:
         shell: bash
         run: bash "$GITHUB_WORKSPACE/.github/scripts/ncrox-foot-prefetch.sh"
 
+    - name: Fix ncurses foot release source layout
+      shell: bash
+      run: bash "$GITHUB_WORKSPACE/.github/scripts/ncrox-foot-ncurses-layout-fix.sh"
+
       - name: Set the package-name build property (fail closed on source drift)
         shell: bash
         run: |
