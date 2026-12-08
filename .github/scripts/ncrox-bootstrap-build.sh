@@ -1,9 +1,22 @@
 set -euo pipefail
-# Capture both provisioning and build output; the pinned source requires NDK r28c.
+# Build with the Dockerfile from the pinned packages commit, not the mutable
+# published :latest image. The staging runner's Python is not visible inside
+# Docker; this source Dockerfile is Ubuntu 24.04 and provides host Python 3.12.
+builder_image="ncrox-termux-package-builder:fb44d31f"
+export TERMUX_BUILDER_IMAGE_NAME="$builder_image"
+export CONTAINER_NAME="ncrox-termux-bootstrap-builder"
+
+# Capture image creation, the in-container Python check, provisioning and build.
 log="$RUNNER_TEMP/bootstrap-build.log"
 : > "$log"
 build_status=0
-./scripts/run-docker.sh ./scripts/setup-android-sdk.sh >"$log" 2>&1 || build_status=$?
+docker build --pull --file scripts/Dockerfile --tag "$builder_image" scripts >"$log" 2>&1 || build_status=$?
+if [ "$build_status" -eq 0 ]; then
+  docker run --rm --entrypoint /usr/bin/python3.12 "$builder_image" -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version; print("Docker host Python:", sys.version.split()[0])' >>"$log" 2>&1 || build_status=$?
+fi
+if [ "$build_status" -eq 0 ]; then
+  ./scripts/run-docker.sh ./scripts/setup-android-sdk.sh >>"$log" 2>&1 || build_status=$?
+fi
 if [ "$build_status" -eq 0 ]; then
   ./scripts/run-docker.sh bash -lc 'set -euo pipefail; f=/home/builder/termux-packages/foot-1.23.1.tar.gz; echo "e42cc9d43f26d048cbe0eca9fc7e25a4759f2e6f4bca5835b12a17629cb10192  $f" | sha256sum -c; install -D -m 0644 "$f" "$HOME/.termux-build/foot/cache/foot-1.23.1.tar.gz"; echo "e42cc9d43f26d048cbe0eca9fc7e25a4759f2e6f4bca5835b12a17629cb10192  $HOME/.termux-build/foot/cache/foot-1.23.1.tar.gz" | sha256sum -c' >>"$log" 2>&1 || build_status=$?
 fi

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [satanachia-ncrox-integration]
-    paths: ['.github/workflows/ncrox-custom-bootstrap.yml', '.github/scripts/ncrox-xcb-python-stage.sh', '.github/scripts/sanitize-bootstrap-diagnostic.py']
+    paths: ['.github/workflows/ncrox-custom-bootstrap.yml', '.github/scripts/ncrox-xcb-python-stage.sh', '.github/scripts/ncrox-bootstrap-build.sh', '.github/scripts/sanitize-bootstrap-diagnostic.py']
 
 permissions:
   contents: read
