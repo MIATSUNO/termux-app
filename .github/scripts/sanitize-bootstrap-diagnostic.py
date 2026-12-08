@@ -7,7 +7,8 @@ lines = text.splitlines()
 tail = deque(maxlen=20)
 signals = deque(maxlen=12)
 in_private_key = False
-signal_rx = re.compile(r'(?i)(error|failed|fatal|cannot|no space|permission denied|not found|killed|exit code|segmentation|exception|unsupported|unable|timed out|checking whether .*version.*\.\.\.\s*no\b)')
+# Avoid treating compiler options such as -Wno-error as actual failures.
+signal_rx = re.compile('(?i)(?:\\berror\\s*:|\\b(?:fatal|failed|cannot|no space|permission denied|not found|killed|exit code|segmentation|exception|unsupported|unable|timed out)\\b|checking whether .*version.*\\.{3}\\s*no\\b)')
 token_patterns = [
     (re.compile(r'(?i)\b(gh[opurs]_[A-Za-z0-9_]{15,}|github_pat_[A-Za-z0-9_]{15,})\b'), '[REDACTED_TOKEN]'),
     (re.compile(r'(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]+'), r'\1[REDACTED]'),

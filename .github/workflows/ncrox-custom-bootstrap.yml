@@ -1,4 +1,4 @@
-# Copy into .github/workflows only after review; intentionally not installed or run here.
+# Builds the isolated ARM64 bootstrap for the Ncrox Termux fork.
 # Builds a source bootstrap artifact only. Does not build/sign an APK or publish an apt repo.
 name: Ncrox Termux fork bootstrap
 
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [satanachia-ncrox-integration]
-    paths: ['.github/workflows/ncrox-custom-bootstrap.yml']
+    paths: ['.github/workflows/ncrox-custom-bootstrap.yml', '.github/scripts/sanitize-bootstrap-diagnostic.py']
 
 permissions:
   contents: read
