@@ -57,13 +57,11 @@ guards = [
 if any(text.count(line) != 1 for line in guards):
     raise SystemExit("Pinned Python 3.12.11 recipe drifted; refusing host interpreter override")
 text = text.replace(guards[2], 'TERMUX_PKG_EXTRA_CONFIGURE_ARGS+=" --with-build-python=/usr/bin/python3.12"', 1)
-hook = "termux_step_pre_configure() {\n"
-if text.count(hook) != 1:
-    raise SystemExit("Expected exactly one pinned Python pre-configure hook")
-check = """termux_step_pre_configure() {
-    local host_python="/usr/bin/python3.12"
-    local host_version
-    if [[ "$TERMUX_ON_DEVICE_BUILD" != "true" ]]; then
+target = '\t\tTERMUX_PKG_EXTRA_CONFIGURE_ARGS+=" --with-build-python=/usr/bin/python3.12"\n'
+if text.count(target) != 1:
+    raise SystemExit(f"Expected exactly one pinned Python configure assignment; found {text.count(target)}")
+check = """        local host_python="/usr/bin/python3.12"
+        local host_version
         if [[ "${TERMUX_PKG_EXTRA_CONFIGURE_ARGS:-}" != *"--with-build-python=${host_python}"* ]]; then
             termux_error_exit "Python cross-configure does not pin absolute host interpreter ${host_python}"
         fi
@@ -75,9 +73,8 @@ check = """termux_step_pre_configure() {
             termux_error_exit "Expected host Python 3.12, got ${host_version} from ${host_python}"
         fi
         echo "Python cross-configure host interpreter: ${host_python} (version ${host_version})"
-    fi
 """
-text = text.replace(hook, check, 1)
+text = text.replace(target, target + check, 1)
 p.write_text(text)
 updated = p.read_text()
 if updated.count('--with-build-python=/usr/bin/python3.12') != 1 or updated.count('Expected host Python 3.12') != 1:
