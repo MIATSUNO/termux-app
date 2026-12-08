@@ -19,10 +19,10 @@ s = p.read_text()
 old = 'curl -O https://distfiles.ariadne.space/pkgconf/pkgconf-${PKGCONF_VERSION}.tar.xz'
 new = 'curl --fail --location --connect-timeout 15 --max-time 90 --retry 2 -o "pkgconf-${PKGCONF_VERSION}.tar.xz" https://distfiles.ariadne.space/pkgconf/pkgconf-${PKGCONF_VERSION}.tar.xz || curl --fail --location --connect-timeout 15 --max-time 90 --retry 2 -o "pkgconf-${PKGCONF_VERSION}.tar.xz" https://mirror.clarkson.edu/gentoo/distfiles/43/pkgconf-${PKGCONF_VERSION}.tar.xz'
 for guard in ('PKGCONF_VERSION=2.3.0', 'PKGCONF_SHA256=3a9080ac51d03615e7c1910a0a2a8df08424892b5f13b0628a204d3fcce0ea8b'):
- if s.count(guard) != 1:
- raise SystemExit('Pinned pkgconf setup changed; refusing patch')
+    if s.count(guard) != 1:
+        raise SystemExit('Pinned pkgconf setup changed; refusing patch')
 if s.count(old) != 1:
- raise SystemExit('Pinned pkgconf source changed; refusing patch')
+    raise SystemExit('Pinned pkgconf source changed; refusing patch')
 p.write_text(s.replace(old, new, 1))
 PY_NCROX_PKGCONF
 
@@ -39,11 +39,11 @@ libunbound_patch="packages/libunbound/0001-ncrox-swig-action.patch"
 cat > "$libunbound_patch" <<'PATCH'
 --- a/libunbound/python/libunbound.i
 +++ b/libunbound/python/libunbound.i
-@@ -854,3 +854,3 @@
-  Py_BEGIN_ALLOW_THREADS 
-- $function 
-+ $action
-  Py_END_ALLOW_THREADS 
+@@ -855,3 +855,3 @@
+   Py_BEGIN_ALLOW_THREADS 
+-  $function 
++  $action
+   Py_END_ALLOW_THREADS 
 PATCH
 test -s "$libunbound_patch"
 grep -Fq -- '- $function' "$libunbound_patch"
