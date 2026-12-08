@@ -1,4 +1,5 @@
 set -euo pipefail
+trap 'status=$?; trap - ERR; printf "::error title=Bootstrap script aborted::line %s (exit %s)\n" "$LINENO" "$status"; exit "$status"' ERR
 # Build with the Dockerfile from the pinned packages commit, not the mutable
 # published :latest image. The staging runner's Python is not visible inside
 # Docker; this source Dockerfile is Ubuntu 24.04 and provides host Python 3.12.
@@ -34,18 +35,15 @@ grep -Fqx 'TERMUX_PKG_VERSION="1.23.1"' "$libunbound_recipe"
 grep -Fqx 'TERMUX_PKG_SHA256=6a6b117c799d8de3868643397e0fd71591f6d42f4473f598bdb22609ff362590' "$libunbound_recipe"
 grep -Fq 'find $TERMUX_PKG_BUILDER_DIR' "$libunbound_patcher"
 grep -Fq -- '-name \*.patch' "$libunbound_patcher"
-libunbound_patch="$libunbound_recipe"
 libunbound_patch="packages/libunbound/0001-ncrox-swig-action.patch"
 cat > "$libunbound_patch" <<'PATCH'
 --- a/libunbound/python/libunbound.i
 +++ b/libunbound/python/libunbound.i
-@@ -853,5 +853,5 @@
- //printf("resolve_start(%lX)\n",(long unsigned int)arg1);
- Py_BEGIN_ALLOW_THREADS 
+@@ -854,3 +854,3 @@
+  Py_BEGIN_ALLOW_THREADS 
 - $function 
 + $action
- Py_END_ALLOW_THREADS 
- //printf("resolve_stop()\n");
+  Py_END_ALLOW_THREADS 
 PATCH
 test -s "$libunbound_patch"
 grep -Fq -- '- $function' "$libunbound_patch"
