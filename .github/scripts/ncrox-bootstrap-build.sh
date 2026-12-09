@@ -46,8 +46,8 @@ cat > "$libunbound_patch" <<'PATCH'
    Py_END_ALLOW_THREADS 
 PATCH
 test -s "$libunbound_patch"
-grep -Fq -- '- $function' "$libunbound_patch"
-grep -Fq -- '+ $action' "$libunbound_patch"
+grep -Fq -- '-  $function' "$libunbound_patch"
+grep -Fq -- '+  $action' "$libunbound_patch"
 echo "Staged fail-closed libunbound 1.23.1 SWIG compatibility patch"
 
 docker build --pull --file scripts/Dockerfile --tag "$builder_image" scripts >"$log" 2>&1 || build_status=$?
