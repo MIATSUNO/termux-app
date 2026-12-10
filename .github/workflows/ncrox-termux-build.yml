@@ -1,0 +1,215 @@
+name: Build Satanachia Ncrox (manual, all ABI bootstraps + APK)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ncrox-termux-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout this fork
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Refuse untrusted dispatch ref
+        env:
+          EXPECTED_REPOSITORY: MIATSUNO/termux-app
+          EXPECTED_BRANCH: satanachia-ncrox-integration
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = 'workflow_dispatch' || { echo 'Refusing non-manual workflow runs.'; exit 1; }
+          test "$GITHUB_REPOSITORY" = "$EXPECTED_REPOSITORY" || { echo 'Refusing to build outside the Ncrox fork.'; exit 1; }
+          test "$GITHUB_REF" = "refs/heads/$EXPECTED_BRANCH" || { echo 'Select the reviewed integration branch before dispatch.'; exit 1; }
+
+      - name: Fail closed on missing icon or signing material
+        env:
+          KEYSTORE_B64: ${{ secrets.NCROX_SIGNING_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.NCROX_SIGNING_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.NCROX_SIGNING_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.NCROX_SIGNING_KEY_PASSWORD }}
+          CERT_SHA256: ${{ vars.NCROX_SIGNER_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          test -s branding/ncrox.fix.png || { echo 'Missing branding/ncrox.fix.png; refusing to use the Termux icon.'; exit 1; }
+          test -n "$KEYSTORE_B64" && test -n "$STORE_PASSWORD" && test -n "$KEY_ALIAS" && test -n "$KEY_PASSWORD" || { echo 'Stable signing secrets are not configured; refusing to create a temporary key.'; exit 1; }
+          test -n "$CERT_SHA256" || { echo 'Set the public repository variable NCROX_SIGNER_CERT_SHA256 to the expected signer SHA-256.'; exit 1; }
+
+      - name: Set up Java 17 and Android SDK tools
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Check out pinned Termux package builder
+        uses: actions/checkout@v6
+        with:
+          repository: termux/termux-packages
+          ref: 03e9cd534fced86f571412e33e5865575db9566b
+          path: termux-packages
+          persist-credentials: false
+
+      - name: Build custom-prefix bootstrap with Git
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path('termux-packages/scripts/properties.sh')
+          s = p.read_text()
+          s2, n = re.subn(r'(?m)^TERMUX_APP__PACKAGE_NAME="[^"]*"$', 'TERMUX_APP__PACKAGE_NAME="org.ncrox.satanachia.termux"', s)
+          if n != 1:
+              raise SystemExit(f'Expected one TERMUX_APP__PACKAGE_NAME default; found {n}')
+          p.write_text(s2)
+          PY
+          cd termux-packages
+          ./scripts/run-docker.sh ./scripts/build-bootstraps.sh --architectures aarch64,arm,i686,x86_64 --add git
+          cd ..
+          for arch in aarch64 arm i686 x86_64; do
+            test -s "termux-packages/bootstrap-${arch}.zip" || { echo "Missing custom bootstrap for ${arch}"; exit 1; }
+          done
+
+      - name: Verify Git-enabled bootstraps and stage them
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          arches = ('aarch64', 'arm', 'i686', 'x86_64')
+          required = {'etc/profile', 'bin/bash', 'bin/git'}
+          dest = Path('app/src/main/cpp')
+          dest.mkdir(parents=True, exist_ok=True)
+          for arch in arches:
+              src = Path('termux-packages') / f'bootstrap-{arch}.zip'
+              out = dest / f'bootstrap-{arch}.zip'
+              if not src.is_file():
+                  raise SystemExit(f'Missing custom bootstrap for {arch}')
+              with ZipFile(src) as z:
+                  missing = required - set(z.namelist())
+                  if missing:
+                      raise SystemExit(f'{src} is missing required entries: {sorted(missing)}')
+                  bad = z.testzip()
+                  if bad:
+                      raise SystemExit(f'{src} contains a corrupt entry: {bad}')
+              out.write_bytes(src.read_bytes())
+          PY
+
+      - name: Prepare app ID, display name, icon, and custom-bootstrap Gradle path
+        run: |
+          set -euo pipefail
+          python3 -m pip install --user --disable-pip-version-check pillow
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          from PIL import Image, ImageOps
+
+          package_id = 'org.ncrox.satanachia.termux'
+          p = Path('app/build.gradle')
+          s = p.read_text()
+          s, n = re.subn(r'(?m)^( *applicationId *)"[^"]+"', lambda m: m.group(1) + f'"{package_id}"', s)
+          if n != 1: raise SystemExit(f'Expected one Gradle applicationId; found {n}')
+
+          constants = Path('termux-shared/src/main/java/com/termux/shared/termux/TermuxConstants.java')
+          c = constants.read_text()
+          c, n = re.subn(r'(?m)^( *public static final String TERMUX_PACKAGE_NAME = )"[^"]+";', lambda m: m.group(1) + f'"{package_id}";', c)
+          if n != 1: raise SystemExit(f'Expected one TermuxConstants package ID; found {n}')
+          constants.write_text(c)
+
+          s, n = re.subn(r'(?m)^( *manifestPlaceholders[.]TERMUX_PACKAGE_NAME = )"[^"]+"', lambda m: m.group(1) + f'"{package_id}"', s)
+          if n != 1: raise SystemExit('Could not set manifest package placeholder')
+          s, n = re.subn(r'manifestPlaceholders\.TERMUX_APP_NAME = "[^"]+"', 'manifestPlaceholders.TERMUX_APP_NAME = "Satanachia Ncrox"', s, count=1)
+          if n != 1: raise SystemExit('Could not set app display name')
+          needle = 'def downloadBootstrap(String arch, String expectedChecksum, String version) {'
+          guard = '''def downloadBootstrap(String arch, String expectedChecksum, String version) {
+             if (System.getenv("NCROX_USE_CUSTOM_BOOTSTRAP") == "1") {
+                 def customFile = new File(projectDir, "src/main/cpp/bootstrap-" + arch + ".zip")
+                 if (!customFile.isFile()) throw new GradleException("Missing custom bootstrap: " + customFile)
+                 return
+             }
+          '''
+          if s.count(needle) != 1: raise SystemExit('Could not safely locate bootstrap downloader')
+          s = s.replace(needle, guard, 1)
+          p.write_text(s)
+
+          source = Path('branding/ncrox.fix.png')
+          icon = Image.open(source).convert('RGBA')
+          if icon.width < 128 or icon.height < 128:
+              raise SystemExit('Icon must be at least 128x128 pixels')
+          # Legacy icons retain the supplied artwork; adaptive icon artwork is padded to Android safe-zone size.
+          sizes = {'mipmap-mdpi':48, 'mipmap-hdpi':72, 'mipmap-xhdpi':96, 'mipmap-xxhdpi':144, 'mipmap-xxxhdpi':192}
+          for folder, size in sizes.items():
+              out = Path('app/src/main/res') / folder
+              out.mkdir(parents=True, exist_ok=True)
+              im = ImageOps.contain(icon, (size, size), Image.Resampling.LANCZOS)
+              canvas = Image.new('RGBA', (size,size), (0,0,0,0))
+              canvas.alpha_composite(im, ((size-im.width)//2, (size-im.height)//2))
+              canvas.save(out/'ic_launcher.png', optimize=True)
+              canvas.save(out/'ic_launcher_round.png', optimize=True)
+          fg = Image.new('RGBA', (432,432), (0,0,0,0))
+          im = ImageOps.contain(icon, (288,288), Image.Resampling.LANCZOS)
+          fg.alpha_composite(im, ((432-im.width)//2, (432-im.height)//2))
+          fg_path = Path('app/src/main/res/drawable-nodpi/ncrox_foreground.png')
+          fg_path.parent.mkdir(parents=True, exist_ok=True)
+          fg.save(fg_path, optimize=True)
+          Path('app/src/main/res/drawable/ic_foreground.xml').write_text('''<?xml version="1.0" encoding="utf-8"?>\n<layer-list xmlns:android="http://schemas.android.com/apk/res/android"><item><bitmap android:gravity="center" android:src="@drawable/ncrox_foreground" /></item></layer-list>\n''')
+          PY
+
+      - name: Build unsigned release APK
+        env:
+          TERMUX_PACKAGE_VARIANT: apt-android-7
+          TERMUX_SPLIT_APKS_FOR_RELEASE_BUILDS: '0'
+          NCROX_USE_CUSTOM_BOOTSTRAP: '1'
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon --stacktrace assembleRelease
+          mapfile -t apks < <(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print)
+          test "${#apks[@]}" -eq 1 || { printf 'Expected one universal APK, found %s\n' "${#apks[@]}"; exit 1; }
+          mkdir -p dist
+          cp "${apks[0]}" dist/Satanachia-Ncrox-unsigned.apk
+
+      - name: Sign with the persistent release key and verify identity
+        env:
+          KEYSTORE_B64: ${{ secrets.NCROX_SIGNING_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.NCROX_SIGNING_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.NCROX_SIGNING_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.NCROX_SIGNING_KEY_PASSWORD }}
+          EXPECTED_CERT_SHA256: ${{ vars.NCROX_SIGNER_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          sdkmanager --install 'build-tools;35.0.0' 'platforms;android-35' >/dev/null
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          keystore="$RUNNER_TEMP/ncrox-release.jks"
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$keystore"
+          chmod 600 "$keystore"
+          "$BT/apksigner" sign --ks "$keystore" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out dist/Satanachia-Ncrox.apk dist/Satanachia-Ncrox-unsigned.apk
+          "$BT/apksigner" verify --verbose --print-certs dist/Satanachia-Ncrox.apk > "$RUNNER_TEMP/apk-certs.txt" 2>&1
+          actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/apk-certs.txt" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
+          expected="$(printf '%s' "$EXPECTED_CERT_SHA256" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
+          test -n "$actual" && test "$actual" = "$expected" || { echo 'APK signer fingerprint mismatch; artifact will not be published.'; exit 1; }
+          "$BT/aapt" dump badging dist/Satanachia-Ncrox.apk | grep -F "package: name='org.ncrox.satanachia.termux'"
+          "$BT/aapt" dump badging dist/Satanachia-Ncrox.apk | grep -F "application-label:'Satanachia Ncrox'"
+          (cd dist && sha256sum Satanachia-Ncrox.apk > SHA256SUMS)
+          rm -f "$RUNNER_TEMP/ncrox-release.jks"
+
+      - name: Upload APK artifact only when explicitly enabled
+        if: ${{ vars.NCROX_PUBLISH_APK_ARTIFACT == 'true' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: Satanachia-Ncrox-${{ github.sha }}
+          path: |
+            dist/Satanachia-Ncrox.apk
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
